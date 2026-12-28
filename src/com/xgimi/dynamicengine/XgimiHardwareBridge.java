@@ -60,7 +60,6 @@ public final class XgimiHardwareBridge {
 
     // IGmTvManager TX codes
     private static final int TV_TX_GET_PICTURE_MODE = 34;
-    private static final int TV_TX_GET_DV_PIC_MODE = 75;
     private static final int TV_TX_GET_HDR_TYPE = 78;
     private static final int TV_TX_SET_TV_GAMMA = 115;
     private static final int TV_TX_GET_TV_GAMMA = 116;
@@ -80,8 +79,15 @@ public final class XgimiHardwareBridge {
 
     private static final int LATENCY_LOG_EVERY = 250;
 
-    private static Method sParcelObtainForBinder;
-    private static boolean sParcelObtainChecked;
+    private static final Method sParcelObtainForBinder;
+
+    static {
+        Method m = null;
+        try {
+            m = Parcel.class.getMethod("obtain", IBinder.class);
+        } catch (Throwable ignored) { }
+        sParcelObtainForBinder = m;
+    }
 
     // Per-service Binder locks so slow MCU laser calls never stall LUT or TV queries
     private static final Object DM_LOCK = new Object();
@@ -112,14 +118,6 @@ public final class XgimiHardwareBridge {
     private volatile String lastError = "";
 
     private static Parcel obtainParcel(IBinder target) {
-        if (!sParcelObtainChecked) {
-            sParcelObtainChecked = true;
-            try {
-                sParcelObtainForBinder = Parcel.class.getMethod("obtain", IBinder.class);
-            } catch (Throwable ignored) {
-                sParcelObtainForBinder = null;
-            }
-        }
         if (sParcelObtainForBinder != null && target != null) {
             try {
                 return (Parcel) sParcelObtainForBinder.invoke(null, target);
@@ -430,10 +428,6 @@ public final class XgimiHardwareBridge {
         return v != null ? v : -1;
     }
 
-    public int getDolbyVisionPicMode() {
-        return tvReadIntNoArgs(TV_TX_GET_DV_PIC_MODE);
-    }
-
     public boolean isHdrVividPlaying() {
         synchronized (TV_LOCK) {
             IBinder b = tvBinder;
@@ -460,13 +454,15 @@ public final class XgimiHardwareBridge {
         return classifyHdrFormat(hdrType, picMode, isHdrVideo, vivid);
     }
 
-    /** Classifies signal format into SDR / HDR10 / HLG / Dolby Vision / HDR10+. */
+    /**
+     * Classifies signal format using XGIMI EN_XGIMI_HDR_TYPE:
+     * 0=none(SDR), 1=HDR10, 2=Dolby Vision, 3=Technicolor, 4=HLG, 5=HDR10+, 6=CUVA(HDR Vivid).
+     */
     public static int classifyHdrFormat(int hdrType, int picMode, boolean isHdrVideo, boolean hdrVivid) {
-        if (picMode >= 21 && picMode <= 23) return HDR_FORMAT_DOLBY_VISION;
-        if (hdrType == 3) return HDR_FORMAT_DOLBY_VISION;
-        if (hdrVivid || hdrType == 4) return HDR_FORMAT_HDR10_PLUS;
-        if (hdrType == 2) return HDR_FORMAT_HLG;
-        if (hdrType == 1 || hdrType > 0 || isHdrVideo) return HDR_FORMAT_HDR10;
+        if ((picMode >= 21 && picMode <= 23) || hdrType == 2) return HDR_FORMAT_DOLBY_VISION;
+        if (hdrVivid || hdrType == 5 || hdrType == 6) return HDR_FORMAT_HDR10_PLUS;
+        if (hdrType == 4) return HDR_FORMAT_HLG;
+        if (hdrType == 1 || hdrType == 3 || hdrType > 0 || isHdrVideo) return HDR_FORMAT_HDR10;
         return HDR_FORMAT_SDR;
     }
 
@@ -675,22 +671,6 @@ public final class XgimiHardwareBridge {
                 return r.readInt();
             } catch (Throwable t) {
                 return null;
-            } finally { r.recycle(); d.recycle(); }
-        }
-    }
-
-    private int tvReadIntNoArgs(int tx) {
-        synchronized (TV_LOCK) {
-            IBinder b = tvBinder;
-            if (b == null) return -1;
-            Parcel d = obtainParcel(b), r = Parcel.obtain();
-            try {
-                d.writeInterfaceToken(TV_DESC);
-                if (!b.transact(tx, d, r, 0)) return -1;
-                r.readException();
-                return r.readInt();
-            } catch (Throwable t) {
-                return -1;
             } finally { r.recycle(); d.recycle(); }
         }
     }

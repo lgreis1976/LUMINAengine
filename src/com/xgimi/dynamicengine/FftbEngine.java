@@ -97,7 +97,8 @@ public final class FftbEngine {
         if (m == null || !m.valid) return false;
         return m.linearAplPct >= 4.0
                 || m.p95LumaPct >= 30.0
-                || (m.p995LumaPct >= 62.0 && m.linearAplPct >= 0.8);
+                || m.p95ChromaPct >= 48.0
+                || (Math.max(m.p995LumaPct, m.p995ChromaPct) >= 62.0 && m.linearAplPct >= 0.8);
     }
 
     public boolean isLaserBlanked() { return state == STATE_BLANKED; }
@@ -240,8 +241,11 @@ public final class FftbEngine {
 
             if (state == STATE_FADING_IN) {
                 fadeTargetBl = Math.max(safeFloor, safeResumeBl);
+                boolean fullBrightCut = m.linearAplPct >= 18.0
+                        || Math.max(m.p95LumaPct, m.p95ChromaPct) >= 65.0
+                        || Math.max(m.p995LumaPct, m.p995ChromaPct) >= 82.0;
                 boolean hardCutAbort = hardCutWake
-                        && (m.shotCutDetected || (nowMs - fadeStartMs) <= 120L);
+                        && (m.shotCutDetected || fullBrightCut || (nowMs - fadeStartMs) <= 120L);
                 if (fadeInMs <= 0L || fadeTargetBl <= fadeStartBl || hardCutAbort) {
                     state = STATE_OPEN;
                     lastFadeBl = fadeTargetBl;

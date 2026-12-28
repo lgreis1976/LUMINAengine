@@ -23,7 +23,7 @@ import java.util.concurrent.Executors;
 
 /**
  * Clean, TV-remote (D-pad Left/Right + OK) control panel & live 4 Hz telemetry monitor
- * for LUMINAengine v1.0 (Auto Zero-Clip Colorimeter Solver + Per-Iris F-Stop Memory + BLE Remote).
+ * for LUMINAengine v2.0 (Auto Zero-Clip Colorimeter Solver + Per-Iris F-Stop Memory + BLE Remote).
  */
 public final class MainActivity extends Activity {
 
@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
     private volatile boolean idleDmOk;
     private volatile boolean idleLutOk;
     private volatile boolean probeInFlight;
+    private long lastIdleProbeMs;
 
     private Button btnMaster;
     private Button btnIris;
@@ -161,7 +162,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("LUMINAengine v1.0");
+        tvTitle.setText("LUMINAengine v2.0");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -321,7 +322,7 @@ public final class MainActivity extends Activity {
         rightCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView cardTitle = new TextView(this);
-        cardTitle.setText("LIVE ENGINE TELEMETRY (v1.0)");
+        cardTitle.setText("LIVE ENGINE TELEMETRY (v2.0)");
         cardTitle.setTextColor(Color.parseColor("#22D3EE"));
         cardTitle.setTextSize(13f);
         cardTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -361,6 +362,14 @@ public final class MainActivity extends Activity {
             try {
                 requestPermissions(req.toArray(new String[0]), 4100);
             } catch (Throwable ignored) {}
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 4100) {
+            BleRemoteServer.ensureStarted(this);
         }
     }
 
@@ -447,9 +456,12 @@ public final class MainActivity extends Activity {
 
     private void scheduleIdleProbe() {
         if (settings.enabled) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastIdleProbeMs < 1000L) return;
         ExecutorService exec = probeExecutor;
         final XgimiHardwareBridge b = idleProbeBridge;
         if (exec == null || exec.isShutdown() || b == null || probeInFlight) return;
+        lastIdleProbeMs = now;
         probeInFlight = true;
         exec.execute(() -> {
             try {

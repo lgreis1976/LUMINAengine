@@ -32,13 +32,13 @@ import android.widget.Toast;
 import java.util.Locale;
 
 /**
- * OLED Pure-Black (#000000) Home-Cinema Companion App for LUMINAengine v1.0.
+ * OLED Pure-Black (#000000) Home-Cinema Companion App for LUMINAengine v2.0.
  *
  *  - Persistent Top Header: Brand wordmark, BLE link health, HDR/DTM/MON_OUT badges,
  *    tactile Haptic ENGINE & BYPASS A/B controls, and 4 live optical mini-meters.
- *  - Single Auto Native (0-Clip) optical solver (no cluttered 5-mode grid or manual floor slider).
- *  - Tab 1 (Cinema): Iris F-Stops, Auto Native status, Shadow Detail, Subtitle Mask, LUT Comp, FFTB & OSD.
- *  - Tab 2 (Telemetria): Live laser bar, 256-pt 12-bit LUT curve + Knee 85%->75%, contrast & diode currents.
+ *  - Auto Native (0-Clip) & Auto+ (Dynamic Pop) optical solver A/B toggle.
+ *  - Tab 1 (Cinema): Iris F-Stops, Auto / Auto+ mode, Shadow Detail, Subtitle Mask, FFTB & OSD.
+ *  - Tab 2 (Telemetria): Live laser bar, 256-pt 12-bit LUT curve + Knee 90%->78%, contrast & diode currents.
  *  - Tab 3 (Calibração): Per-Iris numeric colorimeter entry, diode curve, and Low-Laser RGB Trim sliders.
  */
 public final class RemoteMainActivity extends Activity implements BleRemoteClient.Listener {
@@ -94,6 +94,8 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
     // Tab 1: Cinema Views
     private TextView tvSecIris;
     private TextView tvIrisSummary;
+    private TextView tvSecEngineMode;
+    private TextView tvModeSummary;
     private TextView tvSecShadow;
     private TextView tvSecToe;
     private TextView tvSecSubMask;
@@ -102,6 +104,7 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
     private TextView tvSubFftbFade;
     private TextView tvSecOsd;
     private final Button[] irisBtns = new Button[6];
+    private final Button[] modeBtns = new Button[2];
     private final Button[] shadowBtns = new Button[4];
     private final Button[] toeBtns = new Button[RemoteProtocol.SIM_TOE_STOPS.length];
     private final Button[] subMaskBtns = new Button[RemoteProtocol.SUBTITLE_STOPS.length];
@@ -316,7 +319,7 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         brandRow.addView(brandTitle);
 
         TextView brandVer = new TextView(this);
-        brandVer.setText("  v1.0");
+        brandVer.setText("  v2.0");
         brandVer.setTextColor(COL_CYAN);
         brandVer.setTextSize(12.5f);
         brandVer.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -541,7 +544,38 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         }
         col.addView(irisCard, cardLp());
 
-        // Card 2: Shadow Detail, Dark-Toe Pull & Subtitle Mask (256-pt LUT & Auto 0-Clip stay always ON)
+        // Card 1B: Auto Native (0-Clip) vs Auto+ (Dynamic Pop) A/B Selector
+        LinearLayout modeCard = makeCard();
+        LinearLayout modeHdr = makeHeaderRow("Modo Ótico Auto (A/B Teste)");
+        tvSecEngineMode = (TextView) modeHdr.getChildAt(0);
+        tvModeSummary = makeRightMonoLabel();
+        modeHdr.addView(tvModeSummary);
+        modeCard.addView(modeHdr);
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setPadding(0, dp(6), 0, 0);
+        String[] autoLabels = { "Auto Native (0-Clip)", "Auto+ (Dynamic Pop)" };
+        for (int i = 0; i < 2; i++) {
+            final int modeVal = (i == 0)
+                    ? RemoteProtocol.ENGINE_MODE_AUTO_NATIVE
+                    : RemoteProtocol.ENGINE_MODE_AUTO_PLUS;
+            Button b = makeFlatButton(autoLabels[i], v -> {
+                hapticShort();
+                state.engineMode = modeVal;
+                sendCmd(RemoteProtocol.CMD_SET_ENGINE_MODE, modeVal, 0, 0, false);
+                renderState(15);
+            });
+            b.setTextSize(12f);
+            modeBtns[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            if (i > 0) lp.leftMargin = dp(6);
+            modeRow.addView(b, lp);
+        }
+        modeCard.addView(modeRow);
+        col.addView(modeCard, cardLp());
+
+        // Card 2: Shadow Detail, Dark-Toe Pull & Subtitle Mask (256-pt LUT stays always ON)
         LinearLayout lutCard = makeCard();
         tvSecShadow = makeSectionLabel("Shadow Detail (Separação de Sombra)");
         lutCard.addView(tvSecShadow);
@@ -981,6 +1015,7 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         if (tvMiniLblCr != null) tvMiniLblCr.setText(isEnglish ? "Contrast" : "Contraste");
         if (tvMiniLblTemp != null) tvMiniLblTemp.setText("Temp");
         if (tvSecIris != null) tvSecIris.setText(isEnglish ? "Physical Iris (Manual)" : "Íris Física (Manual)");
+        if (tvSecEngineMode != null) tvSecEngineMode.setText(isEnglish ? "Auto Optical Mode (A/B Test)" : "Modo Ótico Auto (A/B Teste)");
         if (tvSecShadow != null) tvSecShadow.setText(isEnglish ? "Shadow Detail (Shadow Separation)" : "Shadow Detail (Separação de Sombra)");
         if (tvSecToe != null) tvSecToe.setText(isEnglish ? "Dark-Toe Pull (Simultaneous Contrast)" : "Dark-Toe Pull (Contraste Simultâneo)");
         if (tvSecSubMask != null) tvSecSubMask.setText(isEnglish ? "Bottom Subtitle Mask" : "Máscara Inferior de Legendas");
@@ -1077,6 +1112,18 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         // Tab 1: Cinema
         tvIrisSummary.setText(String.format(Locale.US, "%dn • %d:1 • %d ANSI",
                 state.measuredPeakNits, state.nativeContrastRatio, state.ansiContrastRatio));
+
+        if (tvModeSummary != null) {
+            if (state.engineMode == RemoteProtocol.ENGINE_MODE_AUTO_NATIVE) {
+                tvModeSummary.setText("0-Clip");
+            } else if (state.engineMode == RemoteProtocol.ENGINE_MODE_AUTO_PLUS) {
+                tvModeSummary.setText("Dynamic Pop");
+            } else {
+                tvModeSummary.setText("Manual (" + state.engineMode + ")");
+            }
+        }
+        if (modeBtns[0] != null) styleChoiceChip(modeBtns[0], state.engineMode == RemoteProtocol.ENGINE_MODE_AUTO_NATIVE);
+        if (modeBtns[1] != null) styleChoiceChip(modeBtns[1], state.engineMode == RemoteProtocol.ENGINE_MODE_AUTO_PLUS);
 
         for (int i = 0; i < 6; i++) {
             styleChoiceChip(irisBtns[i], i == state.irisMode);
@@ -1177,9 +1224,9 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         tvTrimBlend.setText(String.format(Locale.US,
                 isEnglish ? "Current blend: %d%%" : "Blend atual: %d%%", blendPct));
         if (!trackingTrimSlider) {
-            sbTrimR.setProgress(state.trimRedPct + 10);
-            sbTrimG.setProgress(state.trimGreenPct + 10);
-            sbTrimB.setProgress(state.trimBluePct + 10);
+            sbTrimR.setProgress(state.trimRedPct + 20);
+            sbTrimG.setProgress(state.trimGreenPct + 20);
+            sbTrimB.setProgress(state.trimBluePct + 20);
             tvTrimR.setText(String.format(Locale.US, "%+d%%", state.trimRedPct));
             tvTrimG.setText(String.format(Locale.US, "%+d%%", state.trimGreenPct));
             tvTrimB.setText(String.format(Locale.US, "%+d%%", state.trimBluePct));
@@ -1368,8 +1415,8 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         row.addView(lbl, new LinearLayout.LayoutParams(dp(22), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         SeekBar sb = new SeekBar(this);
-        sb.setMax(20);
-        sb.setProgress(10);
+        sb.setMax(40);
+        sb.setProgress(20);
 
         final TextView valTv = new TextView(this);
         valTv.setText("+0%");
@@ -1383,11 +1430,11 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 if (!fromUser || sbTrimR == null || sbTrimG == null || sbTrimB == null) return;
-                int pct = progress - 10;
+                int pct = progress - 20;
                 valTv.setText(String.format(Locale.US, "%+d%%", pct));
-                int r = sbTrimR.getProgress() - 10;
-                int g = sbTrimG.getProgress() - 10;
-                int b = sbTrimB.getProgress() - 10;
+                int r = sbTrimR.getProgress() - 20;
+                int g = sbTrimG.getProgress() - 20;
+                int b = sbTrimB.getProgress() - 20;
                 state.trimRedPct = r;
                 state.trimGreenPct = g;
                 state.trimBluePct = b;
@@ -1401,9 +1448,9 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
             public void onStopTrackingTouch(SeekBar seekBar) {
                 trackingTrimSlider = false;
                 sendCmd(RemoteProtocol.CMD_SET_RGB_TRIM,
-                        sbTrimR.getProgress() - 10,
-                        sbTrimG.getProgress() - 10,
-                        sbTrimB.getProgress() - 10,
+                        sbTrimR.getProgress() - 20,
+                        sbTrimG.getProgress() - 20,
+                        sbTrimB.getProgress() - 20,
                         false);
             }
         });

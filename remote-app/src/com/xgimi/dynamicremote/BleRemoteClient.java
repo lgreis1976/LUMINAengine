@@ -27,7 +27,7 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * Low-latency, resilient BLE GATT Central client for LUMINAengine v1.0.
+ * Low-latency, resilient BLE GATT Central client for LUMINAengine v2.0.
  *
  *  - Software-filters ScanRecord by 128-bit SERVICE_UUID or MANUFACTURER_ID (0x0965 'XGDE').
  *  - Negotiates CONNECTION_PRIORITY_HIGH + MTU 247 (with 600 ms fallback & 19-byte chunk reassembly).

@@ -216,9 +216,27 @@ public final class DynamicLutSolver {
             double bimodalScore,
             double p10LumaPct
     ) {
+        return solve(opticalLevelL, compEnabled, maxLinearGain, kneeNorm, shadowExpand,
+                isHdr, nativeContrastRatio, simContrastToe, bimodalScore, p10LumaPct, -1.0, 0.0);
+    }
+
+    public static Result solve(
+            double opticalLevelL,
+            boolean compEnabled,
+            double maxLinearGain,
+            double kneeNorm,
+            int shadowExpand,
+            boolean isHdr,
+            int nativeContrastRatio,
+            double simContrastToe,
+            double bimodalScore,
+            double p10LumaPct,
+            double adaptedTrolands,
+            double intraScatterNits
+    ) {
         double safeL = clamp(opticalLevelL, 0.0015, 1.0);
         double safeMaxGain = clamp(maxLinearGain, 1.0, 8.0);
-        double knee = clamp(kneeNorm, 0.60, 0.90);
+        double knee = clamp(kneeNorm, 0.60, 0.94);
         double baseToe = clamp(simContrastToe, 0.0, 0.30);
 
         // Micro-contrast boost: 0.88x em cenas difusas ate 1.15x em cenas de alta separacao tonal
@@ -241,8 +259,13 @@ public final class DynamicLutSolver {
         double veilGuardEnd = clamp(2.10 * xFloor, 6.0 / 255.0, maxVeilEnd);
         double contrastScale = clamp(Math.sqrt(safeCr / (double) REF_NATIVE_CONTRAST), 0.65, 1.25);
 
+        // De Vries-Rose shadow sensitivity scale in mesopic/dark Trolands, bounded strictly by xFloor
+        double dvrScale = (adaptedTrolands >= 0.0)
+                ? (0.85 + 0.30 * (1.0 - smoothstep(1.5, 35.0, adaptedTrolands)))
+                : 1.0;
+
         double linearGain = Math.min(safeMaxGain, 1.0 / safeL);
-        double shadowCoeff = shadowStrengthFactor(shadowExpand) * contrastScale
+        double shadowCoeff = shadowStrengthFactor(shadowExpand) * contrastScale * dvrScale
                 * clamp((1.0 - safeL) * 1.8, 0.0, 1.0);
         if (linearGain < 1.001 && shadowCoeff < 1e-4) {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
@@ -260,7 +283,18 @@ public final class DynamicLutSolver {
         double spanOut = 1.0 - knee;
         double m = spanIn / spanOut;
         boolean hasToe = (safeToe > 1e-4 && safeL < 0.85);
-        double dimStrength = hasToe ? clamp((0.85 - safeL) / 0.70, 0.0, 1.0) : 0.0;
+        double lFactor = hasToe ? clamp((0.85 - safeL) / 0.70, 0.0, 1.0) : 0.0;
+        double dimStrength;
+        if (!hasToe) {
+            dimStrength = 0.0;
+        } else if (adaptedTrolands >= 0.0) {
+            // Bartleson-Breneman contrast compensation scaled by retinal Trolands & intra-frame ANSI scatter
+            double trolandDrop = 1.0 - smoothstep(4.0, 95.0, adaptedTrolands);
+            double scatterBoost = clamp(Math.max(0.0, intraScatterNits) / 0.08, 0.0, 0.25);
+            dimStrength = lFactor * clamp(0.35 + 0.65 * trolandDrop + scatterBoost, 0.0, 1.15);
+        } else {
+            dimStrength = lFactor;
+        }
 
         for (int i = 1; i < LUT_SIZE - 1; i++) {
             double x = i / 255.0;
@@ -269,8 +303,8 @@ public final class DynamicLutSolver {
             if (shadowCoeff > 1e-5) {
                 double rawBump = x * Math.exp(-x / SHADOW_WIDTH) - x * SHADOW_END_NORM;
                 if (rawBump > 0.0) {
-                    double toeEnd = Math.max(isHdr ? 0.025 : 0.012, xFloor * 0.85);
-                    double toeGuard = smoothstep(0.0, toeEnd, x);
+                    double toeEnd = Math.max(isHdr ? 0.025 : 0.012, xFloor * 0.95);
+                    double toeGuard = smoothstep(xFloor * 0.45, toeEnd, x);
                     xShaped = Math.min(1.0, x + shadowCoeff * toeGuard * rawBump);
                 }
             }
@@ -279,7 +313,7 @@ public final class DynamicLutSolver {
             double sX = isHdr ? Math.pow(linearGain, 1.0 / effGamma) : sEnd;
 
             double noiseRamp = smoothstep(0.0, veilGuardEnd, x);
-            double effectiveS = 1.0 + (sX - 1.0) * (0.45 + 0.55 * noiseRamp);
+            double effectiveS = 1.0 + (sX - 1.0) * (0.24 + 0.76 * noiseRamp);
 
             double u0 = effectiveS * xShaped;
             double yLin0 = Math.pow(u0, effGamma);
@@ -288,7 +322,9 @@ public final class DynamicLutSolver {
             double u = Math.pow(Math.max(0.0, yLin0 - pedestal), 1.0 / effGamma);
 
             if (hasToe && x < 0.32) {
-                double toeMask = 1.0 - smoothstep(0.08, 0.32, x);
+                // Separate Dark-Toe Pull (~6%..32% IRE, peaking near 11%) from Shadow Expansion peak (2%..8% IRE)
+                double nearBlackRelease = smoothstep(Math.max(0.055, xFloor * 1.4), Math.max(0.110, xFloor * 3.0), x);
+                double toeMask = nearBlackRelease * (1.0 - smoothstep(0.08, 0.32, x));
                 u *= (1.0 - safeToe * dimStrength * toeMask);
             }
 
@@ -376,9 +412,9 @@ public final class DynamicLutSolver {
 
     public static double lowLaserTrimBlend(int targetLaser) {
         if (targetLaser <= 0 || targetLaser >= 250) return 0.0;
-        if (targetLaser <= 30) return 1.0;
-        if (targetLaser <= 100) return 1.0 - 0.35 * ((targetLaser - 30.0) / 70.0);
-        return 0.65 * ((250.0 - targetLaser) / 150.0);
+        if (targetLaser <= 60) return 1.0;
+        if (targetLaser <= 135) return 1.0 - 0.25 * ((targetLaser - 60.0) / 75.0);
+        return 0.75 * ((250.0 - targetLaser) / 115.0);
     }
 
     public static int computeRgbTrimHash(int trimRPct, int trimGPct, int trimBPct, int targetLaser) {
@@ -386,9 +422,9 @@ public final class DynamicLutSolver {
         int blendQ = (int) Math.round(lowLaserTrimBlend(targetLaser) * 100.0);
         if (blendQ <= 0) return 0;
         return (1 << 31)
-                | (((trimRPct + 16) & 0x1F) << 20)
-                | (((trimGPct + 16) & 0x1F) << 15)
-                | (((trimBPct + 16) & 0x1F) << 10)
+                | (((trimRPct + 24) & 0x3F) << 22)
+                | (((trimGPct + 24) & 0x3F) << 16)
+                | (((trimBPct + 24) & 0x3F) << 10)
                 | (blendQ & 0x3FF);
     }
 

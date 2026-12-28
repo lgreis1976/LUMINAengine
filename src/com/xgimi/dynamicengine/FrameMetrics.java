@@ -21,6 +21,7 @@ public final class FrameMetrics {
     public double p995ChromaPct;
     public double darkFraction;
     public double bimodalScore;
+    public double spatialConcentration;
 
     // Lightweight shot-boundary & duplicate-frame signals
     public boolean duplicateFrame;
@@ -57,6 +58,7 @@ public final class FrameMetrics {
         p995ChromaPct = 0.0;
         darkFraction = 0.0;
         bimodalScore = 0.0;
+        spatialConcentration = 0.0;
         duplicateFrame = false;
         sceneDiffPct = 0.0;
         lumaHistDist = 0.0;

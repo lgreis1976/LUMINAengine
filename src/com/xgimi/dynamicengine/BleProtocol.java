@@ -4,7 +4,7 @@ import java.util.UUID;
 
 /**
  * Compact, zero-dependency binary BLE protocol shared between LUMINAengine (Projector)
- * and LUMINAremote (Phone) for v1.0.
+ * and LUMINAremote (Phone) for v2.0.
  *
  *  - Telemetry + State Frame: 104 bytes (sent in 1 GATT notification when MTU >= 107, or
  *    automatically split into 6 x 19-byte sequenced chunks when legacy MTU == 23).
@@ -55,7 +55,7 @@ public final class BleProtocol {
     public static final int CMD_SET_HUD_ENABLED = 0x0C;     // val1: 0/1
     public static final int CMD_TOGGLE_PROJ_PANEL = 0x0D;
     public static final int CMD_SET_LASER_CURVE = 0x0E;     // val1: 0..2
-    public static final int CMD_SET_RGB_TRIM = 0x0F;        // val1=R, val2=G, val3=B (-10..+10)
+    public static final int CMD_SET_RGB_TRIM = 0x0F;        // val1=R, val2=G, val3=B (-20..+20)
     public static final int CMD_SET_IRIS_CAL = 0x10;        // val1=nits, val2=nativeCr, val3=ansiCr
     public static final int CMD_RESET_IRIS_SLOT = 0x11;
     public static final int CMD_REQUEST_SYNC = 0x12;
@@ -323,9 +323,9 @@ public final class BleProtocol {
         out.fftbSensitivity = clampInt(buf[9] & 0xFF, 0, 3);
         out.fftbFadeMode = clampInt(buf[10] & 0xFF, 0, 3);
         out.laserCurveMode = clampInt(buf[11] & 0xFF, 0, 2);
-        out.trimRedPct = clampInt(buf[12], -10, 10);
-        out.trimGreenPct = clampInt(buf[13], -10, 10);
-        out.trimBluePct = clampInt(buf[14], -10, 10);
+        out.trimRedPct = clampInt(buf[12], -20, 20);
+        out.trimGreenPct = clampInt(buf[13], -20, 20);
+        out.trimBluePct = clampInt(buf[14], -20, 20);
         out.fftbStateCode = clampInt(buf[15] & 0xFF, 0, 5);
 
         out.manualFloor = readU16(buf, 16);

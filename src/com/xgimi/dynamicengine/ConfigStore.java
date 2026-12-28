@@ -6,7 +6,7 @@ import android.content.SharedPreferences;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Persistent configuration for LUMINAengine v1.0.
+ * Persistent configuration for LUMINAengine v2.0.
  * Stores per-Iris F-stop colorimeter calibration profiles (f/2.0, f/3.0, f/4.0, f/5.5, f/7.0,
  * and Dynamic Iris) with Measured Peak Nits, Native On/Off Contrast, and ANSI Contrast,
  * plus room geometry (16:9 diagonal & viewing distance) and manual dark-toe pull.
@@ -111,7 +111,7 @@ public final class ConfigStore {
 
     public static final int[] DIMMING_FLOOR_STOPS = { 3, 15, 25, 45, 75, 120, 200 };
     public static final int[] SUBTITLE_MASK_STOPS = { 0, 10, 14, 18, 22, 25 };
-    public static final int[] RGB_TRIM_STOPS = { -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10 };
+    public static final int[] RGB_TRIM_STOPS = { -20, -16, -12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10, 12, 16, 20 };
     public static final int[] SIM_TOE_STOPS = { 0, 5, 10, 15, 20, 25, 30 };
 
     public static final class Settings {
@@ -120,7 +120,7 @@ public final class ConfigStore {
         public int irisMode = IRIS_F70;
         public int dimmingFloor = 25;
         public boolean lutCompensationEnabled = true;
-        public int shadowExpansion = SHADOW_LOW;
+        public int shadowExpansion = SHADOW_OFF;
         public int subtitleMaskPct = 14;
         public boolean fftbEnabled = true;
         public int fftbSensitivity = FFTB_VIDEO_BLACK;
@@ -227,9 +227,9 @@ public final class ConfigStore {
         }
         s.irisMode = clamp(prefs.getInt(KEY_IRIS_MODE, IRIS_F70), 0, IRIS_COUNT - 1);
         s.dimmingFloor = clamp(prefs.getInt(KEY_DIMMING_FLOOR, 25), 3, 300);
-        // 256-pt hardware LUT compensation stays permanently enabled in LUMINAengine v1.0
+        // 256-pt hardware LUT compensation stays permanently enabled in LUMINAengine v2.0
         s.lutCompensationEnabled = true;
-        s.shadowExpansion = clamp(prefs.getInt(KEY_SHADOW_EXPANSION, SHADOW_LOW), SHADOW_OFF, SHADOW_HIGH);
+        s.shadowExpansion = clamp(prefs.getInt(KEY_SHADOW_EXPANSION, SHADOW_OFF), SHADOW_OFF, SHADOW_HIGH);
         s.subtitleMaskPct = clamp(prefs.getInt(KEY_SUBTITLE_MASK_PCT, 14), 0, 25);
         s.fftbEnabled = prefs.getBoolean(KEY_FFTB_ENABLED, true);
         s.fftbSensitivity = clamp(prefs.getInt(KEY_FFTB_SENSITIVITY, FFTB_VIDEO_BLACK), FFTB_STRICT, FFTB_AGGRESSIVE);
@@ -237,9 +237,9 @@ public final class ConfigStore {
         s.hudEnabled = prefs.getBoolean(KEY_HUD_ENABLED, true);
         s.laserCurveMode = clamp(prefs.getInt(KEY_LASER_CURVE_MODE, LASER_CURVE_SOFT_DIODE),
                 LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE);
-        s.lowLaserRedTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_R, 0), -10, 10);
-        s.lowLaserGreenTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_G, 0), -10, 10);
-        s.lowLaserBlueTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_B, 0), -10, 10);
+        s.lowLaserRedTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_R, 0), -20, 20);
+        s.lowLaserGreenTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_G, 0), -20, 20);
+        s.lowLaserBlueTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_B, 0), -20, 20);
         s.screenInches = clamp(prefs.getInt(KEY_SCREEN_INCHES, DEFAULT_SCREEN_INCHES), 40, 250);
         s.viewingDistanceCm = clamp(prefs.getInt(KEY_VIEW_DIST_CM, DEFAULT_VIEW_DIST_CM), 100, 1000);
         s.simContrastToePct = clamp(prefs.getInt(KEY_SIM_CONTRAST_TOE_PCT, DEFAULT_SIM_CONTRAST_TOE_PCT), 0, 30);
@@ -294,9 +294,9 @@ public final class ConfigStore {
                 .putInt(KEY_FFTB_FADE_MODE, clamp(s.fftbFadeMode, FFTB_FADE_INSTANT, FFTB_FADE_SLOW))
                 .putBoolean(KEY_HUD_ENABLED, s.hudEnabled)
                 .putInt(KEY_LASER_CURVE_MODE, clamp(s.laserCurveMode, LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE))
-                .putInt(KEY_LOW_LASER_R, clamp(s.lowLaserRedTrimPct, -10, 10))
-                .putInt(KEY_LOW_LASER_G, clamp(s.lowLaserGreenTrimPct, -10, 10))
-                .putInt(KEY_LOW_LASER_B, clamp(s.lowLaserBlueTrimPct, -10, 10))
+                .putInt(KEY_LOW_LASER_R, clamp(s.lowLaserRedTrimPct, -20, 20))
+                .putInt(KEY_LOW_LASER_G, clamp(s.lowLaserGreenTrimPct, -20, 20))
+                .putInt(KEY_LOW_LASER_B, clamp(s.lowLaserBlueTrimPct, -20, 20))
                 .putInt(KEY_SCREEN_INCHES, clamp(s.screenInches, 40, 250))
                 .putInt(KEY_VIEW_DIST_CM, clamp(s.viewingDistanceCm, 100, 1000))
                 .putInt(KEY_SIM_CONTRAST_TOE_PCT, clamp(s.simContrastToePct, 0, 30));

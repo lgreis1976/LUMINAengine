@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 
 /**
  * Zero-dependency embedded HTTP/JSON LAN Web Remote on port 8765 so iPhones (Safari)
- * and desktop browsers can control LUMINAengine v1.0 by IP without an Android APK.
+ * and desktop browsers can control LUMINAengine v2.0 by IP without an Android APK.
  */
 public final class WebRemoteServer {
     private static final String TAG = "LuminaWebRemote";
@@ -78,7 +78,7 @@ public final class WebRemoteServer {
         if (started && acceptThread != null && acceptThread.isAlive()) return;
         started = true;
         if (workerPool == null || workerPool.isShutdown()) {
-            workerPool = Executors.newFixedThreadPool(4);
+            workerPool = Executors.newFixedThreadPool(8);
         }
         acceptThread = new Thread(this::acceptLoop, "LuminaWebAccept");
         acceptThread.setDaemon(true);
@@ -134,7 +134,7 @@ public final class WebRemoteServer {
 
     private void handleClient(Socket sock) {
         try (Socket s = sock) {
-            s.setSoTimeout(3000);
+            s.setSoTimeout(1500);
             OutputStream out = s.getOutputStream();
             if (!isAllowedLanAddress(s.getInetAddress())) {
                 writeResponse(out, 403, "text/plain", "Forbidden".getBytes(StandardCharsets.UTF_8));
@@ -453,7 +453,7 @@ public final class WebRemoteServer {
             + "<meta name='apple-mobile-web-app-status-bar-style' content='black-translucent'>"
             + "<meta name='theme-color' content='#000000'>"
             + "<link rel='apple-touch-icon' href='/icon.png'>"
-            + "<title>LUMINAremote v1.0</title>"
+            + "<title>LUMINAremote v2.0</title>"
             + "<style>"
             + ":root{--bg:#000;--card:#070a10;--elev:#0e1420;--brd:#1a2333;--cy:#22d3ee;--gr:#2dd4bf;--am:#fbbf24;--rd:#ff2e63;--bl:#60a5fa;--tx:#f1f5f9;--mu:#94a3b8}"
             + "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}"
@@ -499,7 +499,7 @@ public final class WebRemoteServer {
             + ".slRow{display:flex;align-items:center;gap:8px;margin-top:6px}.slRow input{flex:1}"
             + "</style></head><body>"
             + "<div class='top'>"
-            + "  <div class='row' style='margin-bottom:6px'><span class='brand'>LUMINAremote</span><span class='ver'>v1.0 • Wi-Fi</span><button id='bLang' class='langBtn' onclick='togLang()'>PT / EN</button></div>"
+            + "  <div class='row' style='margin-bottom:6px'><span class='brand'>LUMINAremote</span><span class='ver'>v2.0 • Wi-Fi</span><button id='bLang' class='langBtn' onclick='togLang()'>PT / EN</button></div>"
             + "  <div class='row'>"
             + "    <div class='pill grow'><span id='dot' class='dot'></span><span id='conn'>A ligar...</span></div>"
             + "    <span id='sig' class='badge'>SDR</span><span id='tap' class='badge'>IDLE</span>"
@@ -531,7 +531,7 @@ public final class WebRemoteServer {
             + "    </div>"
             + "    <div class='card'>"
             + "      <div class='hdr'><span id='hSh'>Shadow Detail</span></div><div id='shGrid' class='grid4' style='margin-bottom:10px'></div>"
-            + "      <div class='hdr'><span id='hToe'>Dark-Toe Pull (Contraste Simultâneo)</span><span id='toeVal' class='mono'></span></div><div id='toeGrid' class='grid4' style='margin-bottom:10px'></div>"
+            + "      <div class='hdr'><span id='hToe'>Dark-Toe Pull (Contraste Simultâneo)</span><span id='toeVal' class='mono'></span></div><div id='toeGrid' class='grid7' style='margin-bottom:10px'></div>"
             + "      <div class='hdr'><span id='hSub'>Máscara Inferior de Legendas</span></div><div id='subGrid' class='grid6'></div>"
             + "    </div>"
             + "    <div class='card'>"
@@ -559,9 +559,9 @@ public final class WebRemoteServer {
             + "    </div>"
             + "    <div class='card'><div class='hdr'><span id='hCv'>Curva Eletro-Ótica (< 18% Laser)</span></div><div id='cvGrid' class='grid3' style='margin-bottom:10px'></div>"
             + "      <div class='hdr'><span>Low-Laser RGB Trim</span><span id='trBlend' class='mono'></span></div>"
-            + "      <div class='slRow'><b style='color:var(--rd);width:16px'>R</b><input id='sR' type='range' min='-10' max='10' ontouchstart='trBusy=1' onmousedown='trBusy=1' ontouchend='trBusy=0;sendTrim(1)' onmouseup='trBusy=0;sendTrim(1)' oninput='sendTrim(0)' onchange='sendTrim(1)'><span id='lR' class='mono' style='width:38px;text-align:right'>+0%</span></div>"
-            + "      <div class='slRow'><b style='color:var(--gr);width:16px'>G</b><input id='sG' type='range' min='-10' max='10' ontouchstart='trBusy=1' onmousedown='trBusy=1' ontouchend='trBusy=0;sendTrim(1)' onmouseup='trBusy=0;sendTrim(1)' oninput='sendTrim(0)' onchange='sendTrim(1)'><span id='lG' class='mono' style='width:38px;text-align:right'>+0%</span></div>"
-            + "      <div class='slRow'><b style='color:var(--cy);width:16px'>B</b><input id='sB' type='range' min='-10' max='10' ontouchstart='trBusy=1' onmousedown='trBusy=1' ontouchend='trBusy=0;sendTrim(1)' onmouseup='trBusy=0;sendTrim(1)' oninput='sendTrim(0)' onchange='sendTrim(1)'><span id='lB' class='mono' style='width:38px;text-align:right'>+0%</span></div>"
+            + "      <div class='slRow'><b style='color:var(--rd);width:16px'>R</b><input id='sR' type='range' min='-20' max='20' ontouchstart='trBusy=1' onmousedown='trBusy=1' ontouchend='trBusy=0;sendTrim(1)' onmouseup='trBusy=0;sendTrim(1)' oninput='sendTrim(0)' onchange='sendTrim(1)'><span id='lR' class='mono' style='width:38px;text-align:right'>+0%</span></div>"
+            + "      <div class='slRow'><b style='color:var(--gr);width:16px'>G</b><input id='sG' type='range' min='-20' max='20' ontouchstart='trBusy=1' onmousedown='trBusy=1' ontouchend='trBusy=0;sendTrim(1)' onmouseup='trBusy=0;sendTrim(1)' oninput='sendTrim(0)' onchange='sendTrim(1)'><span id='lG' class='mono' style='width:38px;text-align:right'>+0%</span></div>"
+            + "      <div class='slRow'><b style='color:var(--cy);width:16px'>B</b><input id='sB' type='range' min='-20' max='20' ontouchstart='trBusy=1' onmousedown='trBusy=1' ontouchend='trBusy=0;sendTrim(1)' onmouseup='trBusy=0;sendTrim(1)' oninput='sendTrim(0)' onchange='sendTrim(1)'><span id='lB' class='mono' style='width:38px;text-align:right'>+0%</span></div>"
             + "      <button class='btn' style='margin-top:10px' onclick='cmd(15,0,0,0)'>Reset RGB Trim (0%)</button>"
             + "    </div>"
             + "  </div>"
@@ -608,15 +608,15 @@ public final class WebRemoteServer {
             + "function stepGeom(ds,dd){sendGeom((st.screenInches||119)+ds,(st.viewingDistanceCm||420)+dd);}"
             + "function askCal(k){var d=TR[lang]||TR.pt,cur=[st.measuredPeakNits,st.nativeContrastRatio,st.ansiContrastRatio][k],v=prompt(d.nVal,cur);if(v===null)return;var n=parseInt(v,10);if(isNaN(n))return;if(k===0)sendCal(n,st.nativeContrastRatio,st.ansiContrastRatio);if(k===1)sendCal(st.measuredPeakNits,n,st.ansiContrastRatio);if(k===2)sendCal(st.measuredPeakNits,st.nativeContrastRatio,n);}"
             + "function askGeom(k){var d=TR[lang]||TR.pt,cur=k===0?st.screenInches:st.viewingDistanceCm,v=prompt(k===0?d.pScr:d.pDst,cur);if(v===null)return;var n=parseInt(v,10);if(isNaN(n))return;if(k===0)sendGeom(n,st.viewingDistanceCm);else sendGeom(st.screenInches,n);}"
-            + "function lowBlend(l){if(l<=0||l>=250)return 0;if(l<=30)return 1;if(l<=100)return 1-0.35*((l-30)/70);return 0.65*((250-l)/150);}"
+            + "function lowBlend(l){if(l<=0||l>=250)return 0;if(l<=60)return 1;if(l<=135)return 1-0.25*((l-60)/75);return 0.75*((250-l)/115);}"
             + "function sendTrim(imm){var r=+document.getElementById('sR').value,g=+document.getElementById('sG').value,b=+document.getElementById('sB').value;document.getElementById('lR').textContent=(r>=0?'+':'')+r+'%';document.getElementById('lG').textContent=(g>=0?'+':'')+g+'%';document.getElementById('lB').textContent=(b>=0?'+':'')+b+'%';if(trTm){clearTimeout(trTm);trTm=null;}if(imm){cmd(15,r,g,b);}else{trTm=setTimeout(function(){trTm=null;sendTrim(1);},95);}}"
             + "function setAct(id,idx){var ch=document.getElementById(id).children;for(var i=0;i<ch.length;i++)ch[i].className='btn'+(i===idx?' on':'');}"
             + "function fovDeg(ins,cm){var d=ins*0.0254,dm=Math.max(1,cm/100),w=d*(16/Math.sqrt(337)),h=d*(9/Math.sqrt(337));return (2*Math.atan(w/(2*dm))*180/Math.PI)*(2*Math.atan(h/(2*dm))*180/Math.PI);}"
             + "function drawLut(s){var c=document.getElementById('lutC'),ctx=c.getContext('2d'),w=c.width,h=c.height,p=12,pw=w-2*p,ph=h-2*p;ctx.clearRect(0,0,w,h);"
             + "ctx.strokeStyle='#182232';ctx.lineWidth=1;for(var g=1;g<=3;g++){var f=g*0.25;ctx.beginPath();ctx.moveTo(p,p+ph*(1-f));ctx.lineTo(p+pw,p+ph*(1-f));ctx.moveTo(p+pw*f,p);ctx.lineTo(p+pw*f,p+ph);ctx.stroke();}"
             + "ctx.setLineDash([6,6]);ctx.strokeStyle='#475569';ctx.beginPath();ctx.moveTo(p,p+ph);ctx.lineTo(p+pw,p);ctx.stroke();"
-            + "var ky=p+ph*(1-(s.effectiveKnee||0.75));ctx.strokeStyle='#fbbf24';ctx.beginPath();ctx.moveTo(p,ky);ctx.lineTo(p+pw,ky);ctx.stroke();ctx.setLineDash([]);"
-            + "ctx.fillStyle='#fbbf24';ctx.font='12px monospace';ctx.fillText('KNEE '+Math.round((s.effectiveKnee||0.75)*100)+'%',w-86,ky+14);"
+            + "var ky=p+ph*(1-(s.effectiveKnee||0.90));ctx.strokeStyle='#fbbf24';ctx.beginPath();ctx.moveTo(p,ky);ctx.lineTo(p+pw,ky);ctx.stroke();ctx.setLineDash([]);"
+            + "ctx.fillStyle='#fbbf24';ctx.font='12px monospace';ctx.fillText('KNEE '+Math.round((s.effectiveKnee||0.90)*100)+'%',w-86,ky+14);"
             + "var pts=s.lut17||[];if(pts.length===17){var bl=lowBlend(s.appliedLaser||1000);"
             + "function dp(sc,col,lw){ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.beginPath();for(var k=0;k<17;k++){var xn=k===16?1:(k*16/255),yn=Math.min(1,Math.max(0,(pts[k]*sc)/4095)),px=p+xn*pw,py=p+(1-yn)*ph;if(k===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}ctx.stroke();}"
             + "if((s.trimR||s.trimG||s.trimB)&&bl>=0.01){var gR=Math.max(0.5,1+(s.trimR/100)*bl),gG=Math.max(0.5,1+(s.trimG/100)*bl),gB=Math.max(0.5,1+(s.trimB/100)*bl),mG=Math.max(1,gR,gG,gB);dp(gR/mG,'rgba(255,46,99,.8)',1.8);dp(gG/mG,'rgba(45,212,191,.8)',1.8);dp(gB/mG,'rgba(96,165,250,.8)',1.8);}"

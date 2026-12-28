@@ -18,6 +18,7 @@ public final class SafetyRecoveryReceiver extends BroadcastReceiver {
     private static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
     private static final String ACTION_QUICKBOOT_POWEROFF = "android.intent.action.QUICKBOOT_POWEROFF";
     private static final AtomicBoolean RECOVERY_IN_FLIGHT = new AtomicBoolean(false);
+    private static final AtomicBoolean SHUTDOWN_IN_FLIGHT = new AtomicBoolean(false);
 
     private static boolean isShutdownAction(String action) {
         return Intent.ACTION_SHUTDOWN.equals(action)
@@ -67,11 +68,32 @@ public final class SafetyRecoveryReceiver extends BroadcastReceiver {
 
         final Context appCtx = context.getApplicationContext();
         final boolean isShutdown = isShutdownAction(action);
-        if (!isShutdown) {
+        final PendingResult pending = goAsync();
+        if (isShutdown) {
+            DynamicEngineService.markShutdownRequested();
+            if (!SHUTDOWN_IN_FLIGHT.compareAndSet(false, true)) {
+                Log.i(TAG, "Shutdown restore already in flight; skipping duplicate " + action);
+                pending.finish();
+                return;
+            }
+            new Thread(() -> {
+                try {
+                    DynamicEngineService.performCoordinatedSafetyRestore(appCtx, true);
+                } catch (Throwable t) {
+                    Log.w(TAG, "SafetyRecoveryReceiver shutdown err: " + t.getMessage());
+                } finally {
+                    SHUTDOWN_IN_FLIGHT.set(false);
+                    pending.finish();
+                }
+            }, "DynSafetyShutdown").start();
+            return;
+        }
+
+        if (!SHUTDOWN_IN_FLIGHT.get()) {
+            DynamicEngineService.clearShutdownRequested();
             BleRemoteServer.ensureStarted(appCtx);
             WebRemoteServer.ensureStarted(appCtx);
         }
-        final PendingResult pending = goAsync();
         if (!RECOVERY_IN_FLIGHT.compareAndSet(false, true)) {
             Log.i(TAG, "SafetyRecovery already in flight; skipping duplicate " + action);
             pending.finish();
@@ -79,7 +101,7 @@ public final class SafetyRecoveryReceiver extends BroadcastReceiver {
         }
         new Thread(() -> {
             try {
-                DynamicEngineService.performCoordinatedSafetyRestore(appCtx, isShutdown);
+                DynamicEngineService.performCoordinatedSafetyRestore(appCtx, false);
             } catch (Throwable t) {
                 Log.w(TAG, "SafetyRecoveryReceiver error: " + t.getMessage());
             } finally {

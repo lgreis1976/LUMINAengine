@@ -58,6 +58,7 @@ public final class DynamicEngineUnitTests {
         testNoMidTransition114LockAndFlickerFreeConvergence();
         testProjectorHalMappingHdrClassify5SegAndWebRemoteJson();
         testFftbOneFrameWakeFollowedByFullLaserBrightCut();
+        testPsychophysicalV11Laws();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -92,8 +93,8 @@ public final class DynamicEngineUnitTests {
 
     private static void testLutEndpointsMonotonicityAndNoPlateau() {
         double[] levels = { 0.005, 0.025, 0.08, 0.20, 0.50, 0.85, 1.0 };
-        double[] gains = { 3.5, 5.0, 7.5 };
-        double[] knees = { 0.70, 0.75, 0.85 };
+        double[] gains = { 3.5, 5.0, 7.5, 8.0 };
+        double[] knees = { 0.70, 0.78, 0.85, 0.90 };
         int[] shadows = { ConfigStore.SHADOW_OFF, ConfigStore.SHADOW_LOW, ConfigStore.SHADOW_MED, ConfigStore.SHADOW_HIGH };
         int[] contrasts = { 1200, 3900, 6000, 15000 };
         boolean[] hdrFlags = { false, true };
@@ -828,10 +829,10 @@ public final class DynamicEngineUnitTests {
         check("Auto+ preserves exact midtone pop (< 0.3% luminance error at i=64)",
                 Math.abs(plusMidLum - refMidLum) < 0.003);
 
-        // Verify Auto+ adaptive knee stays in [0.75..0.85] and highlight core retains smooth internal gradation
-        check("Auto+ adaptive knee stays in [0.75..0.85] and preserves highlight core texture (lut[252] > lut[225])",
-                rPlus.lutResult.effectiveKnee >= 0.75
-                        && rPlus.lutResult.effectiveKnee <= 0.85
+        // Verify Auto+ adaptive knee stays in [0.78..0.90] and highlight core retains smooth internal gradation
+        check("Auto+ adaptive knee stays in [0.78..0.90] and preserves highlight core texture (lut[252] > lut[225])",
+                rPlus.lutResult.effectiveKnee >= 0.78
+                        && rPlus.lutResult.effectiveKnee <= 0.90
                         && rPlus.lutResult.lut[252] > rPlus.lutResult.lut[225] + 40);
 
         // Bright daytime scene still opens laser to full 1000/1000 ceiling + Identity LUT in Auto+
@@ -1252,6 +1253,13 @@ public final class DynamicEngineUnitTests {
                         && projCmd.cmdId == BleProtocol.CMD_SET_IRIS_CAL
                         && projCmd.val1 == 185 && projCmd.val2 == 6450 && projCmd.val3 == 920);
 
+        byte[] modeCmdBytes = RemoteProtocol.encodeCommand(
+                RemoteProtocol.CMD_SET_ENGINE_MODE, RemoteProtocol.ENGINE_MODE_AUTO_PLUS, 0, 0);
+        check("Phone Auto+ mode command decodes accurately on Projector",
+                BleProtocol.decodeCommand(modeCmdBytes, projCmd)
+                        && projCmd.cmdId == BleProtocol.CMD_SET_ENGINE_MODE
+                        && projCmd.val1 == ConfigStore.MODE_AUTO_PLUS);
+
         // Signed int16 extremes (-32768 .. +32767) and malformed/truncated command rejection
         byte[] extremeCmd = RemoteProtocol.encodeCommand(0x7F, Short.MIN_VALUE, Short.MAX_VALUE, -1);
         check("Signed int16 min/max command payload round-trips without sign corruption",
@@ -1441,13 +1449,14 @@ public final class DynamicEngineUnitTests {
     }
 
     private static void testProjectorHalMappingHdrClassify5SegAndWebRemoteJson() {
-        // 1. HDR format classification (SDR, HDR10, HLG, Dolby Vision, HDR10+)
-        check("HDR classification differentiates SDR, HDR10, HLG, Dolby Vision, and HDR10+",
+        // 1. HDR format classification (XGIMI EN_XGIMI_HDR_TYPE: 0=none,1=HDR10,2=Dolby,3=TCH,4=HLG,5=HDR10+,6=CUVA)
+        check("HDR classification differentiates SDR, HDR10, Dolby Vision (hdrType=2 or pm=21..23), HLG (hdrType=4), and HDR10+ (hdrType=5/6/vivid)",
                 XgimiHardwareBridge.classifyHdrFormat(0, 35, false, false) == XgimiHardwareBridge.HDR_FORMAT_SDR
                         && XgimiHardwareBridge.classifyHdrFormat(1, 35, true, false) == XgimiHardwareBridge.HDR_FORMAT_HDR10
-                        && XgimiHardwareBridge.classifyHdrFormat(2, 35, true, false) == XgimiHardwareBridge.HDR_FORMAT_HLG
-                        && XgimiHardwareBridge.classifyHdrFormat(3, 35, true, false) == XgimiHardwareBridge.HDR_FORMAT_DOLBY_VISION
+                        && XgimiHardwareBridge.classifyHdrFormat(2, 35, true, false) == XgimiHardwareBridge.HDR_FORMAT_DOLBY_VISION
+                        && XgimiHardwareBridge.classifyHdrFormat(4, 35, true, false) == XgimiHardwareBridge.HDR_FORMAT_HLG
                         && XgimiHardwareBridge.classifyHdrFormat(1, 22, true, false) == XgimiHardwareBridge.HDR_FORMAT_DOLBY_VISION
+                        && XgimiHardwareBridge.classifyHdrFormat(5, 35, true, false) == XgimiHardwareBridge.HDR_FORMAT_HDR10_PLUS
                         && XgimiHardwareBridge.classifyHdrFormat(1, 35, true, true) == XgimiHardwareBridge.HDR_FORMAT_HDR10_PLUS);
 
         // 2. 5-segment (current01.ini) diode curve monotonicity & invertibility
@@ -1688,6 +1697,210 @@ public final class DynamicEngineUnitTests {
                         && sDirect.handoffToEngine
                         && sDirect.hardCutHandoff
                         && sDirect.fadeBacklight == 1000);
+
+        // 4. Delayed (>120ms) 100% laser cut during STATE_FADING_IN without shotCutDetected still aborts immediately
+        FftbEngine fftbDelayed100 = new FftbEngine();
+        fftbDelayed100.evaluateWithFade(blank, 1000L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_INSTANT, 200, 3, 200);
+        fftbDelayed100.evaluateWithFade(subtleWake, 1500L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_CINEMA, 3, 3, 200);
+        FrameMetrics delayedFullBright = makeMetrics(22.0, 68.0, 78.0, 92.0, 0.05, false);
+        delayedFullBright.fastVetoTriggered = true;
+        FftbEngine.Step sDel = fftbDelayed100.evaluateWithFade(delayedFullBright, 1700L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_CINEMA, 30, 3, 1000);
+        check("delayed (+200ms) 100% bright cut during FADING_IN aborts immediately to 100% without LUT ramp",
+                sDel.state == FftbEngine.STATE_OPEN
+                        && sDel.handoffToEngine
+                        && sDel.hardCutHandoff
+                        && sDel.fadeBacklight == 1000
+                        && Math.abs(sDel.fadeCompScale - 1.0) < 1e-6);
+
+        // 5. Saturated chroma bright cut out of BLANKED (low luma, high chroma) triggers immediate hardCutHandoff
+        FftbEngine fftbChroma = new FftbEngine();
+        fftbChroma.evaluateWithFade(blank, 1000L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_INSTANT, 200, 3, 200);
+        FrameMetrics satChromaCut = makeMetrics(2.5, 18.0, 24.0, 28.0, 0.20, true);
+        satChromaCut.p95ChromaPct = 78.0;
+        satChromaCut.p995ChromaPct = 92.0;
+        satChromaCut.fastVetoTriggered = true;
+        FftbEngine.Step sChr = fftbChroma.evaluateWithFade(satChromaCut, 1500L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_CINEMA, 3, 3, 1000);
+        check("saturated chroma bright cut out of BLANKED wakes directly to 100% laser",
+                sChr.action == FftbEngine.ACTION_OPEN_LASER
+                        && sChr.state == FftbEngine.STATE_OPEN
+                        && sChr.handoffToEngine
+                        && sChr.hardCutHandoff
+                        && sChr.fadeBacklight == 1000);
+    }
+
+    private static void testPsychophysicalV11Laws() {
+        // 1. Naka-Rushton subtitle readability floor adapts from bright-adapted -> dark-adapted
+        double brightSub = JointLaserGammaEngine.computeSubtitleTargetNits(250.0);
+        double darkSub = JointLaserGammaEngine.computeSubtitleTargetNits(1.0);
+        check("Naka-Rushton subtitle target higher after bright scene (>19n) and settles dark (~14.3n)",
+                brightSub > 19.0 && darkSub >= 13.8 && darkSub <= 15.0);
+
+        // 2. Bartleson-Breneman Troland modulation keeps punch at dark Trolands & cleaner toe at bright Trolands
+        DynamicLutSolver.Result darkTd = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.90, ConfigStore.SHADOW_LOW, false,
+                6000, 0.20, 0.35, 1.5, 2.0, 0.02);
+        DynamicLutSolver.Result brightTd = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.90, ConfigStore.SHADOW_LOW, false,
+                6000, 0.20, 0.35, 1.5, 120.0, 0.0);
+        check("Bartleson-Breneman deepens low-mid punch at dark Trolands vs bright Trolands (i=48)",
+                darkTd.lut[48] < brightTd.lut[48]);
+        // Midtones above x=0.32 remain unaffected by toe pull & stay invariant below knee=0.90 (e.g. i=120 -> u~0.884)
+        double x120 = 120.0 / 255.0;
+        double ref120 = Math.pow(x120, 2.2);
+        double out120 = 0.25 * Math.pow(darkTd.lut[120] / 4095.0, 2.2);
+        check("midtones at i=120 preserve luminance invariance under 0.90 knee (< 0.4% error)",
+                Math.abs(out120 - ref120) < 0.004);
+
+        // 3. De Vries-Rose shadow separation gently lifts low-Troland shadow toe above xFloor without lifting 0
+        DynamicLutSolver.Result dvrDark = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.90, ConfigStore.SHADOW_MED, false,
+                6000, 0.0, 0.25, 2.0, 1.0, 0.0);
+        DynamicLutSolver.Result dvrBright = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.90, ConfigStore.SHADOW_MED, false,
+                6000, 0.0, 0.25, 2.0, 120.0, 0.0);
+        check("De Vries-Rose shadow separation stronger at dark Trolands (i=16) with lut[0]==0",
+                dvrDark.lut[0] == 0 && dvrDark.lut[16] > dvrBright.lut[16]);
+
+        // 4. Naka-Rushton subtitle adaptation inside live engine step across bright -> subtitle-only cut
+        ConfigStore.Settings cinemaCfg = defaultCfg();
+        cinemaCfg.engineMode = ConfigStore.MODE_CINEMA;
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        FrameMetrics day = makeMetrics(35.0, 75.0, 85.0, 96.0, 0.05, false);
+        eng.step(day, 1000L, false, 1000, cinemaCfg);
+        FrameMetrics subOnBlack = makeMetrics(0.01, 0.5, 2.0, 15.0, 0.99, true);
+        subOnBlack.maxRgb = 235;
+        JointLaserGammaEngine.StepResult rightAfterBright = eng.step(subOnBlack, 1040L, false, 1000, cinemaCfg);
+        JointLaserGammaEngine.StepResult settledDark = rightAfterBright;
+        for (int k = 1; k <= 250; k++) {
+            settledDark = eng.step(subOnBlack, 1040L + k * 200L, false, 1000, cinemaCfg);
+        }
+        check("subtitle floor eases downward smoothly as retina dark-adapts",
+                rightAfterBright.targetLaser > settledDark.targetLaser && settledDark.targetLaser >= 70);
+
+        // 5. Shadow Expansion default is OFF and separated cleanly from Dark-Toe Pull below 8% IRE
+        check("default ConfigStore shadowExpansion is SHADOW_OFF",
+                new ConfigStore.Settings().shadowExpansion == ConfigStore.SHADOW_OFF);
+        DynamicLutSolver.Result shOffToeOn = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.90, ConfigStore.SHADOW_OFF, false,
+                6000, 0.20, 0.35, 1.5, 2.0, 0.0);
+        DynamicLutSolver.Result shMedToeOn = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.90, ConfigStore.SHADOW_MED, false,
+                6000, 0.20, 0.35, 1.5, 2.0, 0.0);
+        check("Shadow Expansion lifts 6% IRE (i=16) cleanly without Dark-Toe cancellation",
+                shMedToeOn.lut[16] > shOffToeOn.lut[16]);
+
+        // 6. Medium-APL specular scene (1.85x..2.2x gain) already begins easing dynamic knee below 0.90
+        FrameMetrics medSpec = makeMetrics(9.5, 30.0, 36.0, 68.0, 0.30, false);
+        JointLaserGammaEngine.StepResult rMedSpec =
+                new JointLaserGammaEngine().step(medSpec, 1000L, false, 1000, defaultCfg());
+        check("medium-APL specular eases knee gently below 0.90 once gain > 1.85x",
+                rMedSpec.lutResult.linearGain > 1.85 && rMedSpec.lutResult.linearGain < 2.2
+                        && rMedSpec.lutResult.effectiveKnee < 0.895);
+
+        // 7. Bright-to-dark cut does NOT cause 15s shadow creep in LUT once laser has settled (~8s)
+        JointLaserGammaEngine stabEng = new JointLaserGammaEngine();
+        ConfigStore.Settings stabCfg = defaultCfg();
+        stabEng.step(day, 1000L, false, 1000, stabCfg);
+        FrameMetrics cutCave = makeMetrics(1.2, 16.0, 22.0, 30.0, 0.90, true);
+        stabEng.step(cutCave, 1040L, false, 1000, stabCfg);
+        FrameMetrics steadyCave = makeMetrics(1.2, 16.0, 22.0, 30.0, 0.90, false);
+        steadyCave.sceneDiffPct = 0.25;
+        JointLaserGammaEngine.StepResult settled = null;
+        for (int k = 1; k <= 200; k++) {
+            settled = stabEng.step(steadyCave, 1040L + k * 40L, false, 1000, stabCfg);
+        }
+        int laserAt9s = settled.targetLaser;
+        int lut48At9s = settled.lutResult.lut[48];
+        for (int k = 1; k <= 60; k++) {
+            settled = stabEng.step(steadyCave, 9040L + k * 200L, false, 1000, stabCfg);
+        }
+        check("no 15s shadow creep or laser drift outside 3-LSB deadband after bright-to-dark cut settles",
+                Math.abs(settled.targetLaser - laserAt9s) <= 3
+                        && settled.lutResult.lut[48] == lut48At9s);
+
+        // 8. 16x9 spatial blocks distinguish dispersed Ricco stars from concentrated Piper spotlight
+        final int w = 1920;
+        final int h = 1080;
+        byte[] starsBuf = new byte[w * h * 4];
+        for (int br = 2; br <= 3; br++) {
+            for (int bc = 1; bc <= 6; bc++) {
+                int x0 = bc * 120 + 30;
+                int y0 = br * 120 + 30;
+                fillRect(starsBuf, w, y0, y0 + 30, x0, x0 + 30, 230); // 12 dispersed 2x2 stars = 48 cells
+            }
+        }
+        VssLumaCapture vssStars = new VssLumaCapture();
+        FrameMetrics mStars = new FrameMetrics();
+        vssStars.analyzeFrameForTest(starsBuf, mStars, false, 14, true, 16, 2000, 26, 0, false);
+
+        byte[] spotBuf = new byte[w * h * 4];
+        fillRect(spotBuf, w, 240, 360, 240, 330, 230); // 1 concentrated 6x8 block = 48 cells
+        VssLumaCapture vssSpot = new VssLumaCapture();
+        FrameMetrics mSpot = new FrameMetrics();
+        vssSpot.analyzeFrameForTest(spotBuf, mSpot, false, 14, true, 16, 2000, 26, 0, false);
+
+        check("16x9 spatial blocks score dispersed stars near 0 and concentrated spotlight > 0.85 at equal APL",
+                Math.abs(mStars.linearAplPct - mSpot.linearAplPct) < 0.05
+                        && mStars.spatialConcentration < 0.01
+                        && mSpot.spatialConcentration > 0.85);
+
+        int laserStars = new JointLaserGammaEngine().step(mStars, 1000L, false, 1000, defaultCfg()).targetLaser;
+        int laserSpot = new JointLaserGammaEngine().step(mSpot, 1000L, false, 1000, defaultCfg()).targetLaser;
+        check("dispersed stars dim deeper than concentrated Piper spotlight of equal pixel area",
+                laserStars < 420 && laserSpot > laserStars + 150);
+
+        // 9. f/7.0 Auto max gain reaches 7.2x cleanly with zero highlight plateau & cleaner near-black floor
+        ConfigStore.Settings f70 = defaultCfg();
+        double maxG70 = JointLaserGammaEngine.computeAutoMaxGain(f70);
+        DynamicLutSolver.Result r72x = DynamicLutSolver.solve(0.10, true, maxG70, 0.78, ConfigStore.SHADOW_OFF, false);
+        check("f/7.0 Auto max gain reaches 7.2x without highlight clipping/plateau and restrained code 1..2",
+                Math.abs(maxG70 - 7.2) < 0.01 && Math.abs(r72x.linearGain - 7.2) < 0.01
+                        && r72x.lut[1] <= 24 && r72x.lut[2] <= 50
+                        && r72x.lut[254] < 4095 && r72x.lut[255] == 4095);
+
+        // 9b. Low-Laser RGB Trim supports +-20% and stronger blend in 60..135/1000
+        check("lowLaserTrimBlend holds >= 0.75 at laser=125 and matches RemoteProtocol",
+                DynamicLutSolver.lowLaserTrimBlend(125) >= 0.75
+                        && Math.abs(DynamicLutSolver.lowLaserTrimBlend(125)
+                            - RemoteProtocol.lowLaserTrimBlend(125)) < 1e-6);
+        char[] tr20 = new char[256], tg20 = new char[256], tb20 = new char[256];
+        check("applyRgbTrim supports -18% Green at laser=125 monotonically",
+                DynamicLutSolver.applyRgbTrim(r72x.lut, 4, -18, 2, 125, tr20, tg20, tb20)
+                        && tg20[128] < tr20[128] && tg20[255] < tr20[255]);
+
+        // 10. Dark-zone 1-code grain oscillation causes ZERO laser flicker
+        JointLaserGammaEngine grainStab = new JointLaserGammaEngine();
+        ConfigStore.Settings grainCfg = defaultCfg();
+        FrameMetrics baseDark = makeMetrics(0.4, 8.0, 12.0, 20.0, 0.87, false);
+        baseDark.sceneDiffPct = 0.35;
+        int refDarkLaser = grainStab.step(baseDark, 1000L, false, 1000, grainCfg).targetLaser;
+        boolean grainHeld = true;
+        for (int k = 1; k <= 20; k++) {
+            FrameMetrics jitter = makeMetrics(0.4, 8.0, (k % 2 == 0) ? 12.4 : 11.8,
+                    (k % 2 == 0) ? 20.8 : 19.6, (k % 2 == 0) ? 0.89 : 0.85, false);
+            jitter.sceneDiffPct = 0.35;
+            int lk = grainStab.step(jitter, 1000L + k * 40L, false, 1000, grainCfg).targetLaser;
+            if (lk != refDarkLaser) {
+                grainHeld = false;
+                break;
+            }
+        }
+        check("dark-zone 1-code grain jitter holds laser rock solid (zero flicker)", grainHeld);
+
+        // 11. ensureSubtitleBandMaxRgb detects 235 subtitle even when main grid has 140 pixel
+        byte[] sub140Buf = new byte[w * h * 4];
+        fillRect(sub140Buf, w, 300, 340, 400, 440, 140);
+        fillRect(sub140Buf, w, 980, 1010, 600, 1300, 235);
+        VssLumaCapture vssSub140 = new VssLumaCapture();
+        FrameMetrics mSub140 = new FrameMetrics();
+        vssSub140.analyzeFrameForTest(sub140Buf, mSub140, false, 14, true, 16, 2000, 26, 0, false);
+        check("ensureSubtitleBandMaxRgb detects 235 bottom subtitle even with gridMaxRgb=140",
+                mSub140.maxRgb >= 230);
     }
 
     private static void fillRect(byte[] buf, int strideW, int y0, int y1, int x0, int x1, int greyVal) {

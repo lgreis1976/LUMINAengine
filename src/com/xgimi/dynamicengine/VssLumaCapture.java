@@ -13,6 +13,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -40,6 +41,11 @@ public final class VssLumaCapture implements AutoCloseable {
     private static final int GRID_COLS = 128;
     private static final int GRID_ROWS = 72;
     private static final int GRID_SIZE = GRID_COLS * GRID_ROWS;
+    private static final int BLOCK_SIZE = 8;
+    private static final int BLOCK_COLS = GRID_COLS / BLOCK_SIZE;
+    private static final int BLOCK_ROWS = GRID_ROWS / BLOCK_SIZE;
+    private static final int BLOCK_COUNT = BLOCK_COLS * BLOCK_ROWS;
+    private static final int BLOCK_BRIGHT_THRESHOLD = 96;
 
     private static final int MAX_SOFT_WAKE_NOISE_PIXELS = 12;
 
@@ -96,6 +102,8 @@ public final class VssLumaCapture implements AutoCloseable {
     private final int[] curGridMax = new int[GRID_SIZE];
     private final int[] hist256 = new int[256];
     private final int[] histChroma256 = new int[256];
+    private final int[] blockTotalCells = new int[BLOCK_COUNT];
+    private final int[] blockBrightSum = new int[BLOCK_COUNT];
     private final float[] curLuma16 = new float[16];
     private final float[] prevLuma16 = new float[16];
 
@@ -482,6 +490,8 @@ public final class VssLumaCapture implements AutoCloseable {
 
         Arrays.fill(hist256, 0);
         Arrays.fill(histChroma256, 0);
+        Arrays.fill(blockTotalCells, 0);
+        Arrays.fill(blockBrightSum, 0);
         Arrays.fill(curLuma16, 0f);
         long diffSum = 0;
         int darkCount = 0;
@@ -489,12 +499,18 @@ public final class VssLumaCapture implements AutoCloseable {
 
         for (int row = eblStartRow; row < eblEndRow; row++) {
             int base = row * GRID_COLS;
+            int blkRowBase = (row >> 3) * BLOCK_COLS;
             for (int col = 0; col < GRID_COLS; col++) {
                 int idx = base + col;
                 int y = curGrid[idx];
                 int pxMax = curGridMax[idx];
                 hist256[y]++;
                 histChroma256[pxMax]++;
+                int blkIdx = blkRowBase + (col >> 3);
+                blockTotalCells[blkIdx]++;
+                if (pxMax >= BLOCK_BRIGHT_THRESHOLD) {
+                    blockBrightSum[blkIdx] += pxMax;
+                }
                 curLuma16[LUT_LUMA_Q16[y]] += 1f;
                 if (y <= 32) darkCount++;
                 if (hasPrevGrid) {
@@ -585,6 +601,20 @@ public final class VssLumaCapture implements AutoCloseable {
             double hiPeakPct = Math.max(out.p99LumaPct, Math.max(out.p995LumaPct, out.p995ChromaPct));
             double dynSpan = Math.max(0.0, Math.min(1.0, (hiPeakPct - out.p10LumaPct) / 100.0));
             out.bimodalScore = dynSpan * out.darkFraction;
+
+            // 16x9 spatial block concentration (Ricco dispersed stars vs Piper focused spotlight)
+            double maxBlockEnergyFill = 0.0;
+            for (int b = 0; b < BLOCK_COUNT; b++) {
+                int total = blockTotalCells[b];
+                if (total >= 16) {
+                    double energyFill = blockBrightSum[b] / (total * 255.0);
+                    if (energyFill > maxBlockEnergyFill) {
+                        maxBlockEnergyFill = energyFill;
+                    }
+                }
+            }
+            double concT = Math.max(0.0, Math.min(1.0, (maxBlockEnergyFill - 0.36) / (0.72 - 0.36)));
+            out.spatialConcentration = concT * concT * (3.0 - 2.0 * concT);
         } else {
             out.reset();
             return false;
@@ -664,7 +694,7 @@ public final class VssLumaCapture implements AutoCloseable {
     }
 
     private static int ensureSubtitleBandMaxRgb(byte[] buf, int subRows, int currentMax, int[] invLut) {
-        if (subRows <= 0 || currentMax > 135) return currentMax;
+        if (subRows <= 0 || currentMax > 180) return currentMax;
         final int invGOff = (invLut != null && invLut.length >= 768) ? 256 : 0;
         final int invBOff = (invLut != null && invLut.length >= 768) ? 512 : 0;
         int startY = Math.max(0, FRAME_H - subRows * 15);
@@ -1118,7 +1148,7 @@ public final class VssLumaCapture implements AutoCloseable {
     private static String readNullTermAscii(byte[] b, int start, int limit) {
         int end = start;
         while (end < limit && b[end] != 0) end++;
-        return new String(b, start, end - start);
+        return new String(b, start, end - start, StandardCharsets.US_ASCII);
     }
 
     private static int readLe16(byte[] b, int off) {

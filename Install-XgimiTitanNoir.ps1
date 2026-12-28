@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$EngineApk = Join-Path $ScriptDir "LUMINAengine-v1.0.apk"
+$EngineApk = Join-Path $ScriptDir "LUMINAengine-v2.0.apk"
 
 function Find-Adb {
     $cmd = Get-Command "adb.exe" -ErrorAction SilentlyContinue
@@ -28,7 +28,7 @@ function Find-Adb {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  LUMINAengine v1.0 (Titan Noir + BLE + iPhone Web) - Installer" -ForegroundColor Cyan
+Write-Host "  LUMINAengine v2.0 - Installer" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 if (-not (Test-Path $EngineApk)) { throw "Missing APK: $EngineApk" }

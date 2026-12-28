@@ -30,7 +30,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Zero-Internet, 100% offline BLE GATT Server for LUMINAengine v1.0.
+ * Zero-Internet, 100% offline BLE GATT Server for LUMINAengine v2.0.
  *
  *  - Consumes minimal CPU when no phone is connected (hardware BLE controller advertises 18-byte UUID).
  *  - Streams live 104-byte optical telemetry + 17-pt 12-bit LUT curve at ~7 Hz while a phone is subscribed,
@@ -150,7 +150,7 @@ public final class BleRemoteServer {
         @Override
         public void onStartSuccess(AdvertiseSettings settingsInEffect) {
             advertising = true;
-            Log.i(TAG, "BLE GATT advertising active (LUMINAengine v1.0)");
+            Log.i(TAG, "BLE GATT advertising active (LUMINAengine v2.0)");
         }
 
         @Override
@@ -566,9 +566,9 @@ public final class BleRemoteServer {
                     c.laserCurveMode = Math.max(0, Math.min(2, cmd.val1));
                     break;
                 case BleProtocol.CMD_SET_RGB_TRIM:
-                    c.lowLaserRedTrimPct = Math.max(-10, Math.min(10, cmd.val1));
-                    c.lowLaserGreenTrimPct = Math.max(-10, Math.min(10, cmd.val2));
-                    c.lowLaserBlueTrimPct = Math.max(-10, Math.min(10, cmd.val3));
+                    c.lowLaserRedTrimPct = Math.max(-20, Math.min(20, cmd.val1));
+                    c.lowLaserGreenTrimPct = Math.max(-20, Math.min(20, cmd.val2));
+                    c.lowLaserBlueTrimPct = Math.max(-20, Math.min(20, cmd.val3));
                     break;
                 case BleProtocol.CMD_SET_IRIS_CAL:
                     c.measuredPeakNits = Math.max(50, Math.min(600, cmd.val1));
@@ -697,7 +697,7 @@ public final class BleRemoteServer {
             s.viewingDistanceCm = cfg.viewingDistanceCm;
             s.linearGain = 1.0;
             s.effectiveMaxGain = JointLaserGammaEngine.effectiveMaxGainFor(cfg);
-            s.effectiveKnee = 0.85;
+            s.effectiveKnee = 0.90;
             s.fftbState = cfg.fftbEnabled ? "ARM" : "DISABLED";
             for (int k = 0; k < BleProtocol.LUT_CURVE_POINTS; k++) {
                 int idx = (k == BleProtocol.LUT_CURVE_POINTS - 1) ? 255 : (k * 16);
@@ -706,6 +706,8 @@ public final class BleRemoteServer {
             return s;
         }
     }
+
+    private final Object gattNotifyLock = new Object();
 
     private void pushTelemetryToSubscribers() {
         BluetoothGattServer srv = gattServer;
@@ -726,11 +728,13 @@ public final class BleRemoteServer {
             try {
                 if (cs.mtu >= BleProtocol.TELEMETRY_PACKET_BYTES + 3) {
                     cs.pendingChunks.clear();
-                    cs.notifyInFlight = true;
-                    cs.notifySentAtMs = now;
-                    ch.setValue(fullPacket);
-                    if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
-                        cs.notifyInFlight = false;
+                    synchronized (gattNotifyLock) {
+                        cs.notifyInFlight = true;
+                        cs.notifySentAtMs = now;
+                        ch.setValue(fullPacket);
+                        if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
+                            cs.notifyInFlight = false;
+                        }
                     }
                 } else {
                     // Legacy 23-byte MTU fallback: serialize 6 sequenced <=20-byte chunks via onNotificationSent
@@ -760,12 +764,14 @@ public final class BleRemoteServer {
         byte[] next = cs.pendingChunks.pollFirst();
         if (next == null) return;
         try {
-            cs.notifyInFlight = true;
-            cs.notifySentAtMs = SystemClock.elapsedRealtime();
-            ch.setValue(next);
-            if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
-                cs.notifyInFlight = false;
-                cs.pendingChunks.clear();
+            synchronized (gattNotifyLock) {
+                cs.notifyInFlight = true;
+                cs.notifySentAtMs = SystemClock.elapsedRealtime();
+                ch.setValue(next);
+                if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
+                    cs.notifyInFlight = false;
+                    cs.pendingChunks.clear();
+                }
             }
         } catch (Throwable t) {
             cs.notifyInFlight = false;

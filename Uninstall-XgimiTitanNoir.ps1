@@ -34,7 +34,7 @@ function Find-Adb {
 }
 
 Write-Host "============================================================" -ForegroundColor Yellow
-Write-Host "  LUMINAengine v1.0 (Titan Noir) - Uninstaller" -ForegroundColor Yellow
+Write-Host "  LUMINAengine v2.0 (Titan Noir) - Uninstaller" -ForegroundColor Yellow
 Write-Host "============================================================" -ForegroundColor Yellow
 Write-Host ""
 

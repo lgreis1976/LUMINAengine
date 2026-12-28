@@ -24,7 +24,7 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * Clean, minimal WindowManager overlay for LUMINAengine v1.0:
+ * Clean, minimal WindowManager overlay for LUMINAengine v2.0:
  *  1. Compact Top Telemetry HUD over video (non-focusable, non-touchable, excluded from VSS analysis)
  *  2. Streamlined 12-item Quick-Tune Sidebar over live video with instant Physical Iris F-stop
  *     profile switching (f/2.0, f/3.0, f/4.0, f/5.5, f/7.0, Dynamic Mode), Auto Mode,
@@ -239,7 +239,7 @@ public final class OverlayController {
                             snap.linearGain, hCfg.simContrastToePct, tempStr, snap.fftbState,
                             snap.bypassActive ? " [BYPASS]" : (snap.fastCutActive ? " [CUT]" : "")));
                 } else {
-                    hudText.setText("LUMINAengine v1.0: STOPPED (ENGINE OFF)");
+                    hudText.setText("LUMINAengine v2.0: STOPPED (ENGINE OFF)");
                 }
             }
             if (panelVisible && pBtnBypass != null) {
@@ -284,7 +284,7 @@ public final class OverlayController {
             hudText.setTextSize(12f);
             hudText.setTypeface(Typeface.MONOSPACE);
             hudText.setSingleLine(true);
-            hudText.setText("LUMINAengine v1.0 — Initializing...");
+            hudText.setText("LUMINAengine v2.0 — Initializing...");
             box.addView(hudText);
 
             final int topMarginPx = dp(uiCtx, 10);
@@ -381,7 +381,7 @@ public final class OverlayController {
             card.setPadding(pad, pad, pad, pad);
 
             TextView title = new TextView(uiCtx);
-            title.setText("LUMINAengine v1.0 QUICK TUNE");
+            title.setText("LUMINAengine v2.0 QUICK TUNE");
             title.setTextColor(Color.parseColor("#22D3EE"));
             title.setTextSize(14f);
             title.setTypeface(Typeface.DEFAULT_BOLD);

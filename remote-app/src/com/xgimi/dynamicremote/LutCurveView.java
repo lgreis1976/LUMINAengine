@@ -13,7 +13,7 @@ import java.util.Locale;
 
 /**
  * Hardware-accelerated OLED dark-room graph rendering the live 256-pt 12-bit hardware LUT
- * (17 checkpoints 0..4095), Identity diagonal, Dynamic Knee guide (85% -> 75%),
+ * (17 checkpoints 0..4095), Identity diagonal, Dynamic Knee guide (90% -> 78%),
  * and active Low-Laser R/G/B white-point trim split curves.
  */
 public final class LutCurveView extends View {
@@ -34,7 +34,7 @@ public final class LutCurveView extends View {
     private final Path bPath = new Path();
 
     private final int[] curve17 = new int[RemoteProtocol.LUT_CURVE_POINTS];
-    private double knee = 0.85;
+    private double knee = 0.90;
     private int trimR = 0;
     private int trimG = 0;
     private int trimB = 0;
@@ -127,7 +127,7 @@ public final class LutCurveView extends View {
         // Identity dashed diagonal
         canvas.drawLine(pad, pad + plotH, pad + plotW, pad, identityPaint);
 
-        // Dynamic Knee guide line (85% -> 75%)
+        // Dynamic Knee guide line (90% -> 78%)
         float kneeY = (float) (pad + plotH * (1.0 - knee));
         canvas.drawLine(pad, kneeY, pad + plotW, kneeY, kneePaint);
         canvas.drawText(String.format(Locale.US, "KNEE %.0f%%", knee * 100.0),

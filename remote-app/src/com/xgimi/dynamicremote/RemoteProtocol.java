@@ -4,7 +4,7 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Pure-Java BLE wire protocol & optical helper definitions for LUMINAengine v1.0.
+ * Pure-Java BLE wire protocol & optical helper definitions for LUMINAengine v2.0.
  * Byte-for-byte compatible with the 104-byte telemetry packet of com.xgimi.dynamicengine.BleProtocol.
  */
 public final class RemoteProtocol {
@@ -59,6 +59,7 @@ public final class RemoteProtocol {
     public static final int CMD_SET_ROOM_GEOM = 0x14;
 
     public static final int ENGINE_MODE_AUTO_NATIVE = 0;
+    public static final int ENGINE_MODE_AUTO_PLUS = 1;
 
     public static final String[] IRIS_LABELS = {
             "f/2.0", "f/3.0", "f/4.0", "f/5.5", "f/7.0", "Dynamic"
@@ -93,7 +94,7 @@ public final class RemoteProtocol {
 
         public int irisMode = 4;
         public int engineMode = ENGINE_MODE_AUTO_NATIVE;
-        public int shadowExpansion = 1;
+        public int shadowExpansion = 0;
         public int subtitleMaskPct = 14;
         public int fftbSensitivity = 2;
         public int fftbFadeMode = 2;
@@ -127,7 +128,7 @@ public final class RemoteProtocol {
 
         public double linearGain = 1.0;
         public double effectiveMaxGain = 7.2;
-        public double effectiveKnee = 0.75;
+        public double effectiveKnee = 0.90;
         public int hwCurrentR = -1;
         public int hwCurrentG = -1;
         public int hwCurrentB = -1;
@@ -267,9 +268,9 @@ public final class RemoteProtocol {
         out.fftbSensitivity = clamp(buf[9] & 0xFF, 0, 3);
         out.fftbFadeMode = clamp(buf[10] & 0xFF, 0, 3);
         out.laserCurveMode = clamp(buf[11] & 0xFF, 0, 2);
-        out.trimRedPct = clamp(buf[12], -10, 10);
-        out.trimGreenPct = clamp(buf[13], -10, 10);
-        out.trimBluePct = clamp(buf[14], -10, 10);
+        out.trimRedPct = clamp(buf[12], -20, 20);
+        out.trimGreenPct = clamp(buf[13], -20, 20);
+        out.trimBluePct = clamp(buf[14], -20, 20);
         out.fftbStateCode = clamp(buf[15] & 0xFF, 0, 5);
 
         out.manualFloor = readU16(buf, 16);
@@ -334,9 +335,9 @@ public final class RemoteProtocol {
 
     public static double lowLaserTrimBlend(int targetLaser) {
         if (targetLaser <= 0 || targetLaser >= 250) return 0.0;
-        if (targetLaser <= 30) return 1.0;
-        if (targetLaser <= 100) return 1.0 - 0.35 * ((targetLaser - 30.0) / 70.0);
-        return 0.65 * ((250.0 - targetLaser) / 150.0);
+        if (targetLaser <= 60) return 1.0;
+        if (targetLaser <= 135) return 1.0 - 0.25 * ((targetLaser - 60.0) / 75.0);
+        return 0.75 * ((250.0 - targetLaser) / 115.0);
     }
 
     private static void putS16(byte[] b, int off, int v) {
