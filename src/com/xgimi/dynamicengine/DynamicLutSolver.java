@@ -413,8 +413,10 @@ public final class DynamicLutSolver {
     public static double lowLaserTrimBlend(int targetLaser) {
         if (targetLaser <= 0 || targetLaser >= 250) return 0.0;
         if (targetLaser <= 60) return 1.0;
-        if (targetLaser <= 135) return 1.0 - 0.25 * ((targetLaser - 60.0) / 75.0);
-        return 0.75 * ((250.0 - targetLaser) / 115.0);
+        if (targetLaser <= 135) {
+            return 1.0 - 0.25 * smoothstep(60.0, 135.0, targetLaser);
+        }
+        return 0.75 * (1.0 - smoothstep(135.0, 250.0, targetLaser));
     }
 
     public static int computeRgbTrimHash(int trimRPct, int trimGPct, int trimBPct, int targetLaser) {

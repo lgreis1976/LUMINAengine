@@ -50,6 +50,8 @@ public final class BleRemoteServer {
         volatile boolean notificationsEnabled = false;
         volatile boolean notifyInFlight = false;
         volatile long notifySentAtMs = 0L;
+        long notifyBatchGen = 0L;
+        long inFlightBatchGen = 0L;
         int chunkSeq = 0;
 
         ClientSession(BluetoothDevice device) {
@@ -283,9 +285,12 @@ public final class BleRemoteServer {
                 if (h != null) {
                     h.post(() -> {
                         ClientSession cs = sessions.computeIfAbsent(device.getAddress(), k -> new ClientSession(device));
-                        cs.notificationsEnabled = enable;
-                        cs.notifyInFlight = false;
-                        cs.pendingChunks.clear();
+                        synchronized (gattNotifyLock) {
+                            cs.notificationsEnabled = enable;
+                            cs.notifyInFlight = false;
+                            cs.notifyBatchGen++;
+                            cs.pendingChunks.clear();
+                        }
                         if (enable) {
                             schedulePushLoopNow();
                         }
@@ -334,11 +339,17 @@ public final class BleRemoteServer {
                 Handler h = bleHandler;
                 if (h != null) {
                     h.post(() -> {
-                        cs.notifyInFlight = false;
-                        sendNextQueuedChunkLocked(cs);
+                        synchronized (gattNotifyLock) {
+                            cs.notifyInFlight = false;
+                            if (cs.inFlightBatchGen == cs.notifyBatchGen) {
+                                sendNextQueuedChunkLocked(cs);
+                            }
+                        }
                     });
                 } else {
-                    cs.notifyInFlight = false;
+                    synchronized (gattNotifyLock) {
+                        cs.notifyInFlight = false;
+                    }
                 }
             }
         }
@@ -503,6 +514,13 @@ public final class BleRemoteServer {
                 idleBridge.disconnect();
                 idleBridge = null;
             }
+        }
+    }
+
+    static void disconnectIdleBridgeIfNoSubscribers() {
+        BleRemoteServer srv = sInstance;
+        if (srv != null && !srv.hasActiveSubscribers()) {
+            srv.disconnectIdleBridge();
         }
     }
 
@@ -719,36 +737,38 @@ public final class BleRemoteServer {
 
         for (ClientSession cs : sessions.values()) {
             if (!cs.notificationsEnabled) continue;
-            if (cs.notifyInFlight && (now - cs.notifySentAtMs) < NOTIFY_INFLIGHT_TIMEOUT_MS) {
-                continue;
-            }
-            if (fullPacket == null) {
-                fullPacket = buildSnapshotPacket();
-            }
-            try {
-                if (cs.mtu >= BleProtocol.TELEMETRY_PACKET_BYTES + 3) {
+            synchronized (gattNotifyLock) {
+                if (cs.notifyInFlight && (now - cs.notifySentAtMs) < NOTIFY_INFLIGHT_TIMEOUT_MS) {
+                    continue;
+                }
+                if (fullPacket == null) {
+                    fullPacket = buildSnapshotPacket();
+                }
+                try {
+                    cs.notifyBatchGen++;
+                    cs.notifyInFlight = false;
                     cs.pendingChunks.clear();
-                    synchronized (gattNotifyLock) {
+                    if (cs.mtu >= BleProtocol.TELEMETRY_PACKET_BYTES + 3) {
+                        cs.inFlightBatchGen = cs.notifyBatchGen;
                         cs.notifyInFlight = true;
                         cs.notifySentAtMs = now;
                         ch.setValue(fullPacket);
                         if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
                             cs.notifyInFlight = false;
                         }
+                    } else {
+                        // Legacy 23-byte MTU fallback: serialize 6 sequenced <=20-byte chunks via onNotificationSent
+                        byte[][] chunks = BleProtocol.splitIntoMtu23Chunks(fullPacket, cs.chunkSeq++);
+                        for (byte[] part : chunks) {
+                            cs.pendingChunks.addLast(part);
+                        }
+                        sendNextQueuedChunkLocked(cs);
                     }
-                } else {
-                    // Legacy 23-byte MTU fallback: serialize 6 sequenced <=20-byte chunks via onNotificationSent
-                    cs.pendingChunks.clear();
-                    byte[][] chunks = BleProtocol.splitIntoMtu23Chunks(fullPacket, cs.chunkSeq++);
-                    for (byte[] part : chunks) {
-                        cs.pendingChunks.addLast(part);
-                    }
-                    sendNextQueuedChunkLocked(cs);
+                } catch (SecurityException se) {
+                    cs.notifyInFlight = false;
+                } catch (Throwable t) {
+                    cs.notifyInFlight = false;
                 }
-            } catch (SecurityException se) {
-                cs.notifyInFlight = false;
-            } catch (Throwable t) {
-                cs.notifyInFlight = false;
             }
         }
     }
@@ -764,14 +784,13 @@ public final class BleRemoteServer {
         byte[] next = cs.pendingChunks.pollFirst();
         if (next == null) return;
         try {
-            synchronized (gattNotifyLock) {
-                cs.notifyInFlight = true;
-                cs.notifySentAtMs = SystemClock.elapsedRealtime();
-                ch.setValue(next);
-                if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
-                    cs.notifyInFlight = false;
-                    cs.pendingChunks.clear();
-                }
+            cs.inFlightBatchGen = cs.notifyBatchGen;
+            cs.notifyInFlight = true;
+            cs.notifySentAtMs = SystemClock.elapsedRealtime();
+            ch.setValue(next);
+            if (!srv.notifyCharacteristicChanged(cs.device, ch, false)) {
+                cs.notifyInFlight = false;
+                cs.pendingChunks.clear();
             }
         } catch (Throwable t) {
             cs.notifyInFlight = false;

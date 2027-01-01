@@ -36,14 +36,7 @@ public final class MainActivity extends Activity {
     private int lastLoadedEpoch = -1;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private ExecutorService probeExecutor;
-    private XgimiHardwareBridge idleProbeBridge;
-    private volatile boolean idleHdr;
-    private volatile int idleHdrFormat;
-    private volatile int idleLaser = -1;
-    private volatile int[] idleHwRgb;
-    private volatile float idleTempC = -1f;
-    private volatile boolean idleDmOk;
-    private volatile boolean idleLutOk;
+    private volatile DynamicEngineService.TelemetrySnapshot idleSnapshot;
     private volatile boolean probeInFlight;
     private long lastIdleProbeMs;
 
@@ -95,12 +88,8 @@ public final class MainActivity extends Activity {
         WebRemoteServer.ensureStarted(this);
         requestMissingRuntimePermissions();
         probeExecutor = Executors.newSingleThreadExecutor();
-        idleProbeBridge = new XgimiHardwareBridge();
         if (!settings.enabled) {
-            probeExecutor.execute(() -> {
-                XgimiHardwareBridge b = idleProbeBridge;
-                if (b != null) b.connect();
-            });
+            scheduleIdleProbe();
         }
 
         setContentView(buildRootView());
@@ -132,16 +121,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacks(uiRefreshTask);
-        final XgimiHardwareBridge b = idleProbeBridge;
-        idleProbeBridge = null;
         if (probeExecutor != null) {
-            probeExecutor.execute(() -> {
-                if (b != null) b.disconnect();
-            });
+            probeExecutor.execute(BleRemoteServer::disconnectIdleBridgeIfNoSubscribers);
             probeExecutor.shutdown();
             probeExecutor = null;
-        } else if (b != null) {
-            b.disconnect();
+        } else {
+            BleRemoteServer.disconnectIdleBridgeIfNoSubscribers();
         }
         super.onDestroy();
     }
@@ -162,7 +147,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("LUMINAengine v2.0");
+        tvTitle.setText("LUMINAengine v2.1");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -322,7 +307,7 @@ public final class MainActivity extends Activity {
         rightCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView cardTitle = new TextView(this);
-        cardTitle.setText("LIVE ENGINE TELEMETRY (v2.0)");
+        cardTitle.setText("LIVE ENGINE TELEMETRY (v2.1)");
         cardTitle.setTextColor(Color.parseColor("#22D3EE"));
         cardTitle.setTextSize(13f);
         cardTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -399,9 +384,8 @@ public final class MainActivity extends Activity {
 
     private void disconnectIdleBridgeAsync() {
         ExecutorService exec = probeExecutor;
-        final XgimiHardwareBridge b = idleProbeBridge;
-        if (b != null && exec != null && !exec.isShutdown()) {
-            exec.execute(b::disconnect);
+        if (exec != null && !exec.isShutdown()) {
+            exec.execute(BleRemoteServer::disconnectIdleBridgeIfNoSubscribers);
         }
     }
 
@@ -459,30 +443,13 @@ public final class MainActivity extends Activity {
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastIdleProbeMs < 1000L) return;
         ExecutorService exec = probeExecutor;
-        final XgimiHardwareBridge b = idleProbeBridge;
-        if (exec == null || exec.isShutdown() || b == null || probeInFlight) return;
+        final ConfigStore.Settings cfgCopy = settings.copy();
+        if (exec == null || exec.isShutdown() || probeInFlight) return;
         lastIdleProbeMs = now;
         probeInFlight = true;
         exec.execute(() -> {
             try {
-                if (!b.isDisplayReady() || !b.isTvReady() || !b.isLutReady()) {
-                    b.connect();
-                }
-                idleDmOk = b.isDisplayReady();
-                idleLutOk = b.isLutReady();
-                if (b.isTvReady()) {
-                    int polledHdrType = b.getHdrType();
-                    if (polledHdrType >= 0) {
-                        idleHdr = (polledHdrType > 0) || (idleDmOk && b.isPlayingHdrVideoFlag());
-                    }
-                    idleHdrFormat = b.detectHdrFormat(polledHdrType, b.getPictureMode());
-                } else {
-                    idleHdr = false;
-                    idleHdrFormat = XgimiHardwareBridge.HDR_FORMAT_SDR;
-                }
-                idleLaser = idleDmOk ? b.getLaserLevel() : -1;
-                idleHwRgb = b.getCurHwCurrentRgb();
-                idleTempC = b.getMaxSensorTemperatureC();
+                idleSnapshot = BleRemoteServer.resolveLiveOrIdleSnapshot(cfgCopy);
             } finally {
                 probeInFlight = false;
             }
@@ -496,14 +463,17 @@ public final class MainActivity extends Activity {
         String webUrl = WebRemoteServer.getAccessUrl();
         if (!s.serviceRunning) {
             scheduleIdleProbe();
-            int curLaser = idleLaser;
-            int[] hw = idleHwRgb;
-            boolean dmOk = idleDmOk;
-            boolean lutOk = idleLutOk;
+            DynamicEngineService.TelemetrySnapshot idle = idleSnapshot;
+            int curLaser = (idle != null) ? idle.appliedLaser : -1;
+            int[] hw = (idle != null) ? idle.hwCurrentRgb : null;
+            boolean dmOk = idle != null && idle.halDisplayReady;
+            boolean lutOk = idle != null && idle.halLutReady;
+            int fmt = (idle != null) ? idle.hdrFormat : XgimiHardwareBridge.HDR_FORMAT_SDR;
+            float tC = (idle != null) ? idle.systemTempC : -1f;
             boolean ovOk = OverlayController.hasSystemOverlayPermission(this) || RemoteHotkeyService.isConnected();
             boolean hkOk = RemoteHotkeyService.isConnected();
-            String sigLabel = XgimiHardwareBridge.hdrFormatLabel(idleHdrFormat);
-            String tempStr = idleTempC >= 0f ? String.format(Locale.US, "%.1f°C", idleTempC) : "--";
+            String sigLabel = XgimiHardwareBridge.hdrFormatLabel(fmt);
+            String tempStr = tC >= 0f ? String.format(Locale.US, "%.1f°C", tC) : "--";
 
             int bleCount = BleRemoteServer.getConnectedPhoneCount();
             tvTopBadge.setText(String.format(Locale.US,

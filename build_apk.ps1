@@ -1,8 +1,8 @@
 ﻿$ErrorActionPreference = "Stop"
 
 $ProjDir   = $PSScriptRoot
-$EngineApk = Join-Path $ProjDir "LUMINAengine-v2.0.apk"
-$RemoteApk = Join-Path $ProjDir "LUMINAremote-v2.0.apk"
+$EngineApk = Join-Path $ProjDir "LUMINAengine-v2.1.apk"
+$RemoteApk = Join-Path $ProjDir "LUMINAremote-v2.1.apk"
 $RemoteDir = Join-Path $ProjDir "remote-app"
 
 $SdkDir = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "$env:LOCALAPPDATA\Android\Sdk" }
@@ -102,18 +102,18 @@ $BuildDir = "$ProjDir\build"
 if (Test-Path $BuildDir) { Remove-Item -Recurse -Force $BuildDir }
 New-Item -ItemType Directory -Force -Path "$BuildDir\test-classes" | Out-Null
 
-# 1. Build Projector Engine APK (LUMINAengine-v2.0.apk)
+# 1. Build Projector Engine APK (LUMINAengine-v2.1.apk)
 Build-AndroidApk `
-    -Label "1/2 LUMINAengine v2.0" `
+    -Label "1/2 LUMINAengine v2.1" `
     -ResDir "$ProjDir\res" `
     -ManifestPath "$ProjDir\AndroidManifest.xml" `
     -SrcDir "$ProjDir\src" `
     -WorkDir "$BuildDir\engine" `
     -OutApkPath $EngineApk
 
-# 2. Build Phone BLE Companion APK (LUMINAremote-v2.0.apk)
+# 2. Build Phone BLE Companion APK (LUMINAremote-v2.1.apk)
 Build-AndroidApk `
-    -Label "2/2 LUMINAremote v2.0" `
+    -Label "2/2 LUMINAremote v2.1" `
     -ResDir "$RemoteDir\res" `
     -ManifestPath "$RemoteDir\AndroidManifest.xml" `
     -SrcDir "$RemoteDir\src" `

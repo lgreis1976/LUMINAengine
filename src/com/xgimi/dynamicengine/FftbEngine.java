@@ -35,6 +35,7 @@ public final class FftbEngine {
 
     private int state = STATE_OPEN;
     private int consecutiveBlankFrames;
+    private int fadeAbortConfirmFrames;
     private long lastValidFrameMs;
 
     private long fadeStartMs;
@@ -84,7 +85,7 @@ public final class FftbEngine {
         switch (fadeMode) {
             case ConfigStore.FFTB_FADE_INSTANT: return 0L;
             case ConfigStore.FFTB_FADE_FAST: return 200L;
-            case ConfigStore.FFTB_FADE_SLOW: return 700L;
+            case ConfigStore.FFTB_FADE_SLOW: return 750L;
             default: return 450L;
         }
     }
@@ -117,6 +118,7 @@ public final class FftbEngine {
     public void reset() {
         state = STATE_OPEN;
         consecutiveBlankFrames = 0;
+        fadeAbortConfirmFrames = 0;
         lastValidFrameMs = 0L;
         fadeStartMs = 0L;
         fadeStartBl = 3;
@@ -168,18 +170,32 @@ public final class FftbEngine {
         lastValidFrameMs = m.timestampMs > 0 ? m.timestampMs : nowMs;
 
         int pixelLimit = pixelLimitFor(sensitivity);
-        int hardWake = wakeThresholdFor(sensitivity) + 16;
+        int wakeThresh = wakeThresholdFor(sensitivity);
+        int hardWake = wakeThresh + 16;
 
         boolean frameIsBlank = !m.fastVetoTriggered
                 && m.maxRgb <= hardWake
                 && m.pixelsAboveThreshold <= pixelLimit;
+        boolean borderlineFadeAbortOnly = (state == STATE_FADING_OUT)
+                && !frameIsBlank
+                && !m.fastVetoTriggered
+                && m.maxRgb <= wakeThresh
+                && m.pixelsAboveThreshold <= Math.max(pixelLimit * 2, pixelLimit + 400);
 
         long fadeOutMs = fadeOutDurationMs(fadeMode);
         long fadeInMs = fadeInDurationMs(fadeMode);
 
+        if (borderlineFadeAbortOnly && fadeAbortConfirmFrames < 1) {
+            fadeAbortConfirmFrames++;
+            frameIsBlank = true;
+        } else {
+            fadeAbortConfirmFrames = 0;
+        }
+
         // NON-BLANK FRAME (zero debounce wake!)
         if (!frameIsBlank) {
             consecutiveBlankFrames = 0;
+            fadeAbortConfirmFrames = 0;
             boolean hardCutWake = isHardBrightCut(m);
 
             if (state == STATE_BLANKED) {
@@ -189,12 +205,12 @@ public final class FftbEngine {
                     fadeStartBl = safeFloor;
                     fadeTargetBl = safeResumeBl;
                     lastFadeBl = safeFloor;
-                    fadeStartCompScale = 0.15;
-                    lastFadeCompScale = 0.15;
+                    fadeStartCompScale = 0.35;
+                    lastFadeCompScale = 0.35;
                     out.action = ACTION_OPEN_LASER;
                     out.state = state;
                     out.fadeBacklight = safeFloor;
-                    out.fadeCompScale = 0.15;
+                    out.fadeCompScale = 0.35;
                     return out;
                 } else {
                     state = STATE_OPEN;
@@ -416,7 +432,7 @@ public final class FftbEngine {
     public static int interpPerceptual(int lo, int hi, double t) {
         if (hi <= lo) return lo;
         double tc = clamp01(t);
-        if (hi > 20 && lo >= 1) {
+        if (lo >= 1) {
             double ratio = (double) hi / (double) lo;
             return (int) Math.round(lo * Math.pow(ratio, tc));
         }

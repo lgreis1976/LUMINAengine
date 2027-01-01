@@ -113,6 +113,7 @@ public final class VssLumaCapture implements AutoCloseable {
     private int letterboxCandidateRows;
     private int letterboxCandidateCount;
     private boolean bottomBandUnmasked;
+    private int bottomBandToggleCount;
 
     private String lastError = "";
 
@@ -151,6 +152,7 @@ public final class VssLumaCapture implements AutoCloseable {
         letterboxCandidateRows = 0;
         letterboxCandidateCount = 0;
         bottomBandUnmasked = false;
+        bottomBandToggleCount = 0;
     }
 
     public synchronized void open() throws IOException {
@@ -477,15 +479,27 @@ public final class VssLumaCapture implements AutoCloseable {
             }
             if (bandTotal > 0) {
                 int bandPct = (bandLit * 100) / bandTotal;
-                if (bottomBandUnmasked ? (bandPct > 14) : (bandPct > 22)) {
+                if (bandPct >= 45) {
                     bottomBandUnmasked = true;
-                    eblEndRow = GRID_ROWS;
+                    bottomBandToggleCount = 0;
                 } else {
-                    bottomBandUnmasked = false;
+                    boolean wantUnmask = bottomBandUnmasked ? (bandPct > 14) : (bandPct > 22);
+                    if (wantUnmask != bottomBandUnmasked) {
+                        if (++bottomBandToggleCount >= 3) {
+                            bottomBandUnmasked = wantUnmask;
+                            bottomBandToggleCount = 0;
+                        }
+                    } else {
+                        bottomBandToggleCount = 0;
+                    }
+                }
+                if (bottomBandUnmasked) {
+                    eblEndRow = GRID_ROWS;
                 }
             }
         } else {
             bottomBandUnmasked = false;
+            bottomBandToggleCount = 0;
         }
 
         Arrays.fill(hist256, 0);

@@ -319,7 +319,7 @@ public final class RemoteMainActivity extends Activity implements BleRemoteClien
         brandRow.addView(brandTitle);
 
         TextView brandVer = new TextView(this);
-        brandVer.setText("  v2.0");
+        brandVer.setText("  v2.1");
         brandVer.setTextColor(COL_CYAN);
         brandVer.setTextSize(12.5f);
         brandVer.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);

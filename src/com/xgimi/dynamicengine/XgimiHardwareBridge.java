@@ -591,6 +591,11 @@ public final class XgimiHardwareBridge {
     public boolean setGammaLut256Rgb(char[] rLut, char[] gLut, char[] bLut) {
         if (rLut == null || gLut == null || bLut == null
                 || rLut.length != 256 || gLut.length != 256 || bLut.length != 256) return false;
+        for (int i = 0; i < 256; i++) {
+            if (rLut[i] > 4095 || gLut[i] > 4095 || bLut[i] > 4095) {
+                return false;
+            }
+        }
         synchronized (LUT_LOCK) {
             IBinder b = mtkDispBinder;
             if (b == null) return false;

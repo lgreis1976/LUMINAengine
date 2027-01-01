@@ -336,8 +336,17 @@ public final class RemoteProtocol {
     public static double lowLaserTrimBlend(int targetLaser) {
         if (targetLaser <= 0 || targetLaser >= 250) return 0.0;
         if (targetLaser <= 60) return 1.0;
-        if (targetLaser <= 135) return 1.0 - 0.25 * ((targetLaser - 60.0) / 75.0);
-        return 0.75 * ((250.0 - targetLaser) / 115.0);
+        if (targetLaser <= 135) {
+            return 1.0 - 0.25 * smoothstep(60.0, 135.0, targetLaser);
+        }
+        return 0.75 * (1.0 - smoothstep(135.0, 250.0, targetLaser));
+    }
+
+    private static double smoothstep(double edge0, double edge1, double x) {
+        double t = (x - edge0) / (edge1 - edge0);
+        if (t <= 0.0) return 0.0;
+        if (t >= 1.0) return 1.0;
+        return t * t * (3.0 - 2.0 * t);
     }
 
     private static void putS16(byte[] b, int off, int v) {

@@ -5,9 +5,11 @@ import com.xgimi.dynamicremote.RemoteProtocol;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class DynamicEngineUnitTests {
 
@@ -59,6 +61,11 @@ public final class DynamicEngineUnitTests {
         testProjectorHalMappingHdrClassify5SegAndWebRemoteJson();
         testFftbOneFrameWakeFollowedByFullLaserBrightCut();
         testPsychophysicalV11Laws();
+        testFlickerFreeSmoothingHandoffAndDeadband();
+        testSmoothOutOfBlackDeadbandAndCutConvergence();
+        testDissolveAntiPumpAndBroadHdrHighlightAntiClip();
+        testOutputPumpSubFrameInterpolationAndExclusiveSync();
+        testSmoothRgbTrimBlendAndSeedKneePreservation();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -1901,6 +1908,352 @@ public final class DynamicEngineUnitTests {
         vssSub140.analyzeFrameForTest(sub140Buf, mSub140, false, 14, true, 16, 2000, 26, 0, false);
         check("ensureSubtitleBandMaxRgb detects 235 bottom subtitle even with gridMaxRgb=140",
                 mSub140.maxRgb >= 230);
+    }
+
+    private static void testFlickerFreeSmoothingHandoffAndDeadband() {
+        ConfigStore.Settings cfg = defaultCfg();
+
+        // 1. staticUiHold keeps 12-bit LUT rock-solid even with micro-noise in APL/P90/P10
+        JointLaserGammaEngine holdEng = new JointLaserGammaEngine();
+        FrameMetrics base = makeMetrics(2.5, 20.0, 28.0, 38.0, 0.72, false);
+        base.sceneDiffPct = 0.01;
+        holdEng.step(base, 1000L, false, 1000, cfg);
+        JointLaserGammaEngine.StepResult held1 = holdEng.step(base, 3000L, false, 1000, cfg);
+        FrameMetrics noisyHold = makeMetrics(2.54, 20.3, 28.1, 38.1, 0.72, false);
+        noisyHold.p10LumaPct = 1.85;
+        noisyHold.sceneDiffPct = 0.02;
+        JointLaserGammaEngine.StepResult held2 = holdEng.step(noisyHold, 3040L, false, 1000, cfg);
+        check("staticUiHold keeps 12-bit LUT identical across sub-threshold metric noise",
+                held1.staticUiHold && held2.staticUiHold
+                        && Arrays.equals(held1.lutResult.lut, held2.lutResult.lut));
+
+        // 2. Non-native Cinema mode debounces 1-frame transient subtitle glitch & ramps gain smoothly
+        ConfigStore.Settings cinemaCfg = defaultCfg();
+        cinemaCfg.engineMode = ConfigStore.MODE_CINEMA;
+        JointLaserGammaEngine subEng = new JointLaserGammaEngine();
+        FrameMetrics steadyDark = makeMetrics(0.8, 12.0, 18.0, 26.0, 0.90, false);
+        subEng.step(steadyDark, 1000L, false, 1000, cinemaCfg);
+        FrameMetrics oneFrameSub = makeMetrics(0.02, 1.0, 3.0, 15.0, 0.99, false);
+        oneFrameSub.maxRgb = 220;
+        JointLaserGammaEngine.StepResult rGlitch = subEng.step(oneFrameSub, 1040L, false, 1000, cinemaCfg);
+        check("Cinema mode ignores 1-frame subtitle glitch during active playback (no 2.6x snap)",
+                rGlitch.effectiveMaxGain > 4.5);
+
+        JointLaserGammaEngine.StepResult rSubConfirmed = rGlitch;
+        for (int i = 1; i <= 5; i++) {
+            rSubConfirmed = subEng.step(oneFrameSub, 1040L + i * 40L, false, 1000, cinemaCfg);
+        }
+        check("confirmed subtitle in Cinema mode ramps gain smoothly instead of 1-frame 5.0->2.6 snap",
+                rSubConfirmed.effectiveMaxGain < 4.5 && rSubConfirmed.effectiveMaxGain > 2.61);
+
+        // 3. solveLutForLaser matches held commitLaser accurately
+        JointLaserGammaEngine.StepResult rRef =
+                new JointLaserGammaEngine().step(steadyDark, 1000L, false, 1000, cfg);
+        int heldLaser = Math.max(rRef.effectiveFloorLaser, rRef.targetLaser - 2);
+        DynamicLutSolver.Result heldLut = JointLaserGammaEngine.solveLutForLaser(
+                rRef, heldLaser, 1000, false, cfg, 0);
+        double heldOpt = DynamicLutSolver.laserToOptical(heldLaser, 1000, cfg.laserCurveMode, 0);
+        check("solveLutForLaser matches exact held laser optical level",
+                Math.abs(heldLut.opticalLevel - heldOpt) < 1e-6);
+
+        // 4. seedFromAppliedLaser ensures smooth FFTB handoff without sudden jump
+        JointLaserGammaEngine handoffEng = new JointLaserGammaEngine();
+        handoffEng.seedFromAppliedLaser(120, 1000, cfg, 0, 2000L);
+        FrameMetrics wakeScene = makeMetrics(6.0, 34.0, 44.0, 62.0, 0.45, false);
+        JointLaserGammaEngine.StepResult rHandoff = handoffEng.step(wakeScene, 2033L, false, 1000, cfg);
+        check("seedFromAppliedLaser ramps smoothly from seeded laser instead of jumping instantly",
+                rHandoff.targetLaser >= 120 && rHandoff.targetLaser < 220);
+
+        // 5. VssLumaCapture debounces borderline (~24%) bottom band unmasking
+        final int w = 1920;
+        final int h = 1080;
+        byte[] borderBuf = new byte[w * h * 4];
+        fillRect(borderBuf, w, 960, 1000, 100, 1750, 90); // ~24% of bottom 14% band
+        VssLumaCapture vssBorder = new VssLumaCapture();
+        FrameMetrics mB1 = new FrameMetrics();
+        vssBorder.analyzeFrameForTest(borderBuf, mB1, true, 14, false, 16, 2000, 26, 0, false);
+        check("1-frame borderline (~24%) bottom band does not immediately unmask",
+                mB1.p99LumaPct < 5.0);
+        for (int f = 0; f < 2; f++) {
+            vssBorder.analyzeFrameForTest(borderBuf, mB1, true, 14, false, 16, 2000, 26, 0, false);
+        }
+        check("3-frame sustained borderline (~24%) bottom band unmasks cleanly",
+                mB1.p99LumaPct > 20.0);
+
+        // 6. FftbEngine ignores 1-frame borderline compression noise during FADING_OUT
+        FftbEngine fftbBorder = new FftbEngine();
+        FrameMetrics blank = new FrameMetrics();
+        blank.valid = true;
+        blank.pixelExact = true;
+        blank.maxRgb = 0;
+        fftbBorder.evaluateWithFade(blank, 1000L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_CINEMA, 140, 3, 140);
+        FrameMetrics borderNoise = new FrameMetrics();
+        borderNoise.valid = true;
+        borderNoise.pixelExact = true;
+        borderNoise.maxRgb = 20; // <= wakeThreshold(26)
+        borderNoise.pixelsAboveThreshold = 2100; // slightly above 2000 limit
+        borderNoise.fastVetoTriggered = false;
+        FftbEngine.Step sBorder = fftbBorder.evaluateWithFade(borderNoise, 1033L,
+                ConfigStore.FFTB_VIDEO_BLACK, 1, ConfigStore.FFTB_FADE_CINEMA, 130, 3, 140);
+        check("FftbEngine ignores 1-frame borderline sub-threshold noise during FADING_OUT",
+                sBorder.state == FftbEngine.STATE_FADING_OUT);
+    }
+
+    private static void testSmoothOutOfBlackDeadbandAndCutConvergence() {
+        // 1. FftbEngine.interpPerceptual stays continuous across hi=20..21 (no step jump during low-laser fade-in)
+        int v20 = FftbEngine.interpPerceptual(3, 20, 0.5);
+        int v21 = FftbEngine.interpPerceptual(3, 21, 0.5);
+        check("interpPerceptual continuous across hi=20->21", Math.abs(v21 - v20) <= 1 && v21 >= v20);
+
+        // 2. JointLaserGammaEngine directional deadband allows 1-LSB smooth low-laser ramps while suppressing steady reversals
+        int dbLowRamp = JointLaserGammaEngine.computeEffectiveLaserDeadband(30, 31, 1, true);
+        int dbLowCont = JointLaserGammaEngine.computeEffectiveLaserDeadband(30, 31, 1, false);
+        int dbLowRev  = JointLaserGammaEngine.computeEffectiveLaserDeadband(30, 29, 1, false);
+        int dbMidCont = JointLaserGammaEngine.computeEffectiveLaserDeadband(520, 518, -1, false);
+        int dbMidRev  = JointLaserGammaEngine.computeEffectiveLaserDeadband(520, 523, -1, false);
+        check("low-laser out-of-black monotonic ramp uses 0 deadband (no 4-LSB staircase)",
+                dbLowRamp == 0 && dbLowCont == 0);
+        check("low-laser direction reversal applies 2-LSB chatter deadband", dbLowRev == 2);
+        check("mid/high-laser steady deadband suppresses +-2..3 LSB micro-pulses",
+                dbMidCont >= 3 && dbMidRev >= 4);
+
+        // 3. Auto Native dark->bright cut (like Joan of Arc 20.26s) converges cleanly within ~850ms
+        ConfigStore.Settings cfg = new ConfigStore.Settings();
+        cfg.enabled = true;
+        cfg.selectIrisSlot(ConfigStore.IRIS_F40);
+        cfg.screenInches = 120;
+        cfg.viewingDistanceCm = 270;
+        cfg.engineMode = ConfigStore.MODE_AUTO_NATIVE;
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        FrameMetrics darkHut = makeMetrics(0.12, 7.8, 10.0, 19.2, 0.96, false);
+        long t = 1000L;
+        for (int i = 0; i < 20; i++) {
+            eng.step(darkHut, t, true, 1000, cfg);
+            t += 42L;
+        }
+        FrameMetrics outCut = makeMetrics(3.65, 44.3, 46.7, 55.3, 0.40, true);
+        eng.step(outCut, t, true, 1000, cfg);
+        t += 42L;
+        FrameMetrics outSteady = makeMetrics(3.65, 44.3, 46.7, 55.3, 0.40, false);
+        JointLaserGammaEngine.StepResult after850ms = null;
+        for (int i = 0; i < 20; i++) {
+            after850ms = eng.step(outSteady, t, true, 1000, cfg);
+            t += 42L;
+        }
+        JointLaserGammaEngine.StepResult settled = eng.step(outSteady, t + 2000L, true, 1000, cfg);
+        check("dark->bright cut converges within ~850ms (<=25 LSB of settled target)",
+                after850ms != null && Math.abs(after850ms.targetLaser - settled.targetLaser) <= 25);
+    }
+
+    private static void testDissolveAntiPumpAndBroadHdrHighlightAntiClip() {
+        ConfigStore.Settings cfg = new ConfigStore.Settings();
+        cfg.enabled = true;
+        cfg.selectIrisSlot(ConfigStore.IRIS_F40);
+        cfg.screenInches = 120;
+        cfg.viewingDistanceCm = 270;
+        cfg.engineMode = ConfigStore.MODE_AUTO_NATIVE;
+
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        long t = 1000L;
+        JointLaserGammaEngine.StepResult rampRes = null;
+        for (int i = 0; i < 12; i++) {
+            double apl = 0.2 + i * 0.25;
+            double p90 = 6.0 + i * 2.2;
+            double p95 = 8.0 + i * 2.4;
+            double p995 = 12.0 + i * 2.6;
+            FrameMetrics m = makeMetrics(apl, p90, p95, p995, 0.45, false);
+            rampRes = eng.step(m, t, true, 1000, cfg);
+            t += 33L;
+        }
+        check("monotonic smooth ramp keeps oscillationRisk == 0 (no slowdown)",
+                rampRes != null && rampRes.oscillationRisk == 0.0);
+
+        JointLaserGammaEngine oscEng = new JointLaserGammaEngine();
+        long ot = 2000L;
+        JointLaserGammaEngine.StepResult oscRes = null;
+        for (int i = 0; i < 12; i++) {
+            boolean high = (i % 2) == 0;
+            FrameMetrics m = makeMetrics(
+                    high ? 0.85 : 0.45,
+                    high ? 24.0 : 16.0,
+                    high ? 28.0 : 19.0,
+                    high ? 34.0 : 24.0,
+                    0.75,
+                    false);
+            oscRes = oscEng.step(m, ot, true, 1000, cfg);
+            ot += 33L;
+        }
+        check("alternating pan/dissolve micro-shimmer raises oscillationRisk",
+                oscRes != null && oscRes.oscillationRisk >= 0.15);
+        int dbBase = JointLaserGammaEngine.computeEffectiveLaserDeadband(380, 376, 1, false, 0.0);
+        int dbDamped = JointLaserGammaEngine.computeEffectiveLaserDeadband(380, 376, 1, false, oscRes.oscillationRisk);
+        check("oscillationRisk boosts reversing deadband against pan flicker",
+                dbDamped > dbBase);
+
+        FrameMetrics cutFrame = makeMetrics(12.0, 72.0, 80.0, 92.0, 0.1, true);
+        oscEng.step(cutFrame, ot, true, 1000, cfg);
+        FrameMetrics cutConfirm = makeMetrics(12.0, 72.0, 80.0, 92.0, 0.1, false);
+        JointLaserGammaEngine.StepResult cutRes = oscEng.step(cutConfirm, ot + 33L, true, 1000, cfg);
+        check("confirmed shot cut resets oscillationRisk to 0 immediately",
+                cutRes.oscillationRisk == 0.0 && cutRes.fastCutActive);
+
+        double lowLumaKnee = JointLaserGammaEngine.evaluateDynamicKneeForTest(0.036, 0.052, 0.15, 6.5);
+        double broadHdrKnee = JointLaserGammaEngine.evaluateDynamicKneeForTest(0.24, 0.34, 0.20, 6.5);
+        check("broad elevated highlight under high gain softens knee while low-luma punch stays high",
+                lowLumaKnee > 0.89 && broadHdrKnee < 0.87);
+    }
+
+    private static void testOutputPumpSubFrameInterpolationAndExclusiveSync() {
+        ConfigStore.Settings cfg = new ConfigStore.Settings();
+        cfg.enabled = true;
+        cfg.selectIrisSlot(ConfigStore.IRIS_F40);
+        cfg.engineMode = ConfigStore.MODE_AUTO_NATIVE;
+
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        FrameMetrics mLow = makeMetrics(0.15, 9.0, 12.0, 20.0, 0.85, false);
+        JointLaserGammaEngine.StepResult stepRes = eng.step(mLow, 1000L, true, 1000, cfg);
+
+        final AtomicInteger lastApplied = new AtomicInteger(40);
+        final List<Integer> laserCommits = new ArrayList<>();
+        final List<Double> gainCommits = new ArrayList<>();
+        final Object logLock = new Object();
+
+        OutputPump pump = new OutputPump(new OutputPump.HardwareSink() {
+            @Override
+            public int getLastAppliedLaser() {
+                return lastApplied.get();
+            }
+
+            @Override
+            public boolean commitOrdered(
+                    char[] lut,
+                    int targetLaser,
+                    ConfigStore.Settings c,
+                    long leadMs,
+                    double gain,
+                    double knee,
+                    int lensDispMode
+            ) {
+                synchronized (logLock) {
+                    laserCommits.add(targetLaser);
+                    gainCommits.add(gain);
+                    lastApplied.set(targetLaser);
+                    logLock.notifyAll();
+                }
+                return true;
+            }
+        }, 10L, null);
+        pump.start();
+
+        DynamicLutSolver.Result target52Res = JointLaserGammaEngine.solveLutForLaser(
+                stepRes, 52, 1000, true, cfg, 0);
+        pump.submitFrame(new OutputPump.FrameRequest(
+                target52Res.lut,
+                52,
+                cfg,
+                false,
+                true,
+                0L,
+                target52Res.linearGain,
+                target52Res.effectiveKnee,
+                1000,
+                true,
+                0,
+                stepRes));
+
+        long waitStart = System.currentTimeMillis();
+        synchronized (logLock) {
+            while (laserCommits.size() < 2 && (System.currentTimeMillis() - waitStart) < 1000L) {
+                try { logLock.wait(20L); } catch (InterruptedException ignored) { break; }
+            }
+        }
+        boolean twoSubSteps = false;
+        boolean matchedMidLut = false;
+        synchronized (logLock) {
+            twoSubSteps = (laserCommits.size() == 2 && laserCommits.get(0) == 46 && laserCommits.get(1) == 52);
+            if (twoSubSteps) {
+                DynamicLutSolver.Result expected46 = JointLaserGammaEngine.solveLutForLaser(
+                        stepRes, 46, 1000, true, cfg, 0);
+                matchedMidLut = Math.abs(gainCommits.get(0) - expected46.linearGain) < 0.01
+                        && Math.abs(gainCommits.get(1) - target52Res.linearGain) < 0.01;
+            }
+            laserCommits.clear();
+            gainCommits.clear();
+        }
+        check("OutputPump subdivides gradual ramp into midpoint + target with re-solved LUT",
+                twoSubSteps && matchedMidLut);
+
+        DynamicLutSolver.Result cut200Res = JointLaserGammaEngine.solveLutForLaser(
+                stepRes, 200, 1000, true, cfg, 0);
+        pump.submitFrame(new OutputPump.FrameRequest(
+                cut200Res.lut, 200, cfg, true, false, 0L,
+                cut200Res.linearGain, cut200Res.effectiveKnee, 1000, true, 0, stepRes));
+        waitStart = System.currentTimeMillis();
+        synchronized (logLock) {
+            while (laserCommits.isEmpty() && (System.currentTimeMillis() - waitStart) < 1000L) {
+                try { logLock.wait(20L); } catch (InterruptedException ignored) { break; }
+            }
+        }
+        try { Thread.sleep(25L); } catch (InterruptedException ignored) {}
+        boolean cutSingleCommit;
+        synchronized (logLock) {
+            cutSingleCommit = (laserCommits.size() == 1 && laserCommits.get(0) == 200);
+            laserCommits.clear();
+            gainCommits.clear();
+        }
+        check("OutputPump executes hard cut in a single atomic commit without interpolation delay",
+                cutSingleCommit);
+
+        final int[] exclSeq = { 0 };
+        pump.submitFrame(new OutputPump.FrameRequest(
+                target52Res.lut, 64, cfg, false, true, 0L,
+                target52Res.linearGain, target52Res.effectiveKnee, 1000, true, 0, stepRes));
+        pump.runExclusive(() -> {
+            exclSeq[0] = 999;
+            lastApplied.set(999);
+        });
+        try { Thread.sleep(25L); } catch (InterruptedException ignored) {}
+        check("OutputPump runExclusive cancels stale pending async updates cleanly",
+                exclSeq[0] == 999 && lastApplied.get() == 999);
+
+        pump.shutdownAndAwait(500L);
+    }
+
+    private static void testSmoothRgbTrimBlendAndSeedKneePreservation() {
+        double b60 = DynamicLutSolver.lowLaserTrimBlend(60);
+        double b135 = DynamicLutSolver.lowLaserTrimBlend(135);
+        double b180 = DynamicLutSolver.lowLaserTrimBlend(180);
+        double b220 = DynamicLutSolver.lowLaserTrimBlend(220);
+        double b250 = DynamicLutSolver.lowLaserTrimBlend(250);
+        check("lowLaserTrimBlend smoothstep preserves endpoints and monotonic falloff",
+                Math.abs(b60 - 1.0) < 1e-6
+                        && Math.abs(b135 - 0.75) < 1e-6
+                        && b135 > b180 && b180 > b220 && b220 > b250
+                        && Math.abs(b250) < 1e-6);
+
+        boolean smoothSlope = true;
+        double prev = DynamicLutSolver.lowLaserTrimBlend(1);
+        for (int l = 2; l <= 260; l++) {
+            double cur = DynamicLutSolver.lowLaserTrimBlend(l);
+            if (cur > prev + 1e-9 || Math.abs(prev - cur) > 0.015) {
+                smoothSlope = false;
+                break;
+            }
+            prev = cur;
+        }
+        check("lowLaserTrimBlend is C1-smooth across 60/135/250 without abrupt jumps", smoothSlope);
+
+        ConfigStore.Settings cfg = new ConfigStore.Settings();
+        cfg.enabled = true;
+        cfg.selectIrisSlot(ConfigStore.IRIS_F40);
+        cfg.engineMode = ConfigStore.MODE_AUTO_NATIVE;
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        eng.seedFromAppliedLaser(120, 1000, cfg, 0, 1000L, 0.80);
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 22.0, 26.0, 0.92, false);
+        JointLaserGammaEngine.StepResult res = eng.step(dark, 1033L, true, 1000, cfg, 0);
+        check("seedFromAppliedLaser preserves appliedKnee across FFTB handoff",
+                res.lutResult.effectiveKnee < 0.84);
     }
 
     private static void fillRect(byte[] buf, int strideW, int y0, int y1, int x0, int x1, int greyVal) {

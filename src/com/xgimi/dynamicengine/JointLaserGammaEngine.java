@@ -38,17 +38,23 @@ public final class JointLaserGammaEngine {
     private static final double TAU_UP_STEADY_MS = 560.0;
     private static final double TAU_DOWN_STEADY_MS = 1550.0;
     private static final double TAU_DOWN_DYN_IRIS_MS = 1650.0;
-    private static final double TAU_UP_CUT_MS = 150.0;
-    private static final double TAU_DOWN_CUT_MS = 250.0;
-    private static final long CUT_ACTIVE_WINDOW_MS = 600L;
+    private static final double TAU_UP_CUT_MS = 120.0;
+    private static final double TAU_DOWN_CUT_MS = 200.0;
+    private static final long CUT_ACTIVE_WINDOW_MS = 850L;
 
     private static final double TAU_PEAK_UP_MS = 320.0;
     private static final double TAU_PEAK_DOWN_MS = 850.0;
+    private static final double TAU_BODY_UP_MS = 180.0;
+    private static final double TAU_BODY_DOWN_MS = 280.0;
     private static final double TAU_BIMODAL_MS = 700.0;
+    private static final double TAU_KNEE_CUT_MS = 140.0;
+    private static final double TAU_GAIN_TRANSITION_MS = 260.0;
     private static final int CEILING_HOLD_REQUIRED_FRAMES = 8;
 
     private static final double STATIC_DIFF_THRESHOLD_PCT = 0.03;
     private static final long STATIC_HOLD_DELAY_MS = 1800L;
+    private static final int DEMAND_RING_SIZE = 14;
+    private static final double DEMAND_OSC_EPS = 0.008;
 
     public static final class StepResult {
         public int targetLaser;
@@ -60,10 +66,15 @@ public final class JointLaserGammaEngine {
         public double intraSceneScatterNits;
         public boolean fastCutActive;
         public boolean staticUiHold;
+        public double oscillationRisk;
+        public double lutTrolands;
+        public double lutBimodalScore;
+        public double lutP10LumaPct;
         public DynamicLutSolver.Result lutResult;
     }
 
     private static final int NATIVE_SUB_ENTER_FRAMES = 8;
+    private static final int NON_NATIVE_SUB_ENTER_FRAMES = 4;
     private int subtitleEnterFrames = 0;
     private double smoothedL = -1.0;
     private double latchedTargetL = -1.0;
@@ -71,10 +82,20 @@ public final class JointLaserGammaEngine {
     private double smoothedBimodal = -1.0;
     private double smoothedDarkFrac = -1.0;
     private double smoothedConcentration = -1.0;
+    private double smoothedStarfieldRelax = -1.0;
     private double adaptedNits = -1.0;
+    private double smoothedApl = -1.0;
+    private double smoothedP90 = -1.0;
+    private double smoothedP10 = -1.0;
     private double smoothedP95 = -1.0;
     private double smoothedP99 = -1.0;
     private double smoothedP995 = -1.0;
+    private double smoothedMaxGain = -1.0;
+    private double holdScatterNits = 0.0;
+    private double holdTrolands = -1.0;
+    private double holdBimodalScore = 0.0;
+    private double holdP10LumaPct = 0.0;
+    private boolean hasHoldSnapshot = false;
     private int ceilingHoldFrames = 0;
     private boolean latchedSubtitleOnlyBlack = false;
     private int subtitleExitFrames = 0;
@@ -89,6 +110,9 @@ public final class JointLaserGammaEngine {
     private int lastEngineMode = -1;
     private int lastIrisMode = -1;
     private int lastCfgFingerprint = 0;
+    private final double[] demandRing = new double[DEMAND_RING_SIZE];
+    private int demandRingHead = 0;
+    private int demandRingCount = 0;
 
     public void reset() {
         smoothedL = -1.0;
@@ -98,10 +122,20 @@ public final class JointLaserGammaEngine {
         smoothedBimodal = -1.0;
         smoothedDarkFrac = -1.0;
         smoothedConcentration = -1.0;
+        smoothedStarfieldRelax = -1.0;
         adaptedNits = -1.0;
+        smoothedApl = -1.0;
+        smoothedP90 = -1.0;
+        smoothedP10 = -1.0;
         smoothedP95 = -1.0;
         smoothedP99 = -1.0;
         smoothedP995 = -1.0;
+        smoothedMaxGain = -1.0;
+        holdScatterNits = 0.0;
+        holdTrolands = -1.0;
+        holdBimodalScore = 0.0;
+        holdP10LumaPct = 0.0;
+        hasHoldSnapshot = false;
         ceilingHoldFrames = 0;
         latchedSubtitleOnlyBlack = false;
         subtitleExitFrames = 0;
@@ -114,6 +148,48 @@ public final class JointLaserGammaEngine {
         lastEngineMode = -1;
         lastIrisMode = -1;
         lastCfgFingerprint = 0;
+        clearDemandRing();
+    }
+
+    /** Seeds temporal optical state from an externally applied laser level (e.g. FFTB handoff). */
+    public void seedFromAppliedLaser(
+            int appliedLaser,
+            int ceilingLaser,
+            ConfigStore.Settings cfg,
+            int lensDispMode,
+            long nowMs
+    ) {
+        seedFromAppliedLaser(appliedLaser, ceilingLaser, cfg, lensDispMode, nowMs, -1.0);
+    }
+
+    /** Seeds temporal optical and adaptive-knee state from externally applied output (e.g. FFTB handoff). */
+    public void seedFromAppliedLaser(
+            int appliedLaser,
+            int ceilingLaser,
+            ConfigStore.Settings cfg,
+            int lensDispMode,
+            long nowMs,
+            double appliedKnee
+    ) {
+        int safeCeiling = Math.max(XgimiHardwareBridge.FINE_MIN_LASER,
+                Math.min(XgimiHardwareBridge.FINE_MAX_LASER, ceilingLaser));
+        int safeFloor = effectiveFloorLaserFor(safeCeiling, cfg, lensDispMode);
+        double floorRatio = DynamicLutSolver.laserToOptical(safeFloor, safeCeiling, cfg.laserCurveMode, lensDispMode);
+        double seeded = clamp(
+                DynamicLutSolver.laserToOptical(appliedLaser, safeCeiling, cfg.laserCurveMode, lensDispMode),
+                floorRatio, 1.0);
+        smoothedL = seeded;
+        latchedTargetL = seeded;
+        if (appliedKnee >= KNEE_MIN && appliedKnee <= KNEE_MAX) {
+            smoothedKnee = appliedKnee;
+        }
+        clearDemandRing();
+        lastTickMs = nowMs;
+        staticSinceMs = 0L;
+        staticAnchorL = -1.0;
+        pendingCut = false;
+        pendingCutDir = 0;
+        cutModeUntilMs = 0L;
     }
 
     public static double computeScreenAreaDeg2(int screenInches, double viewingDistanceM) {
@@ -194,6 +270,10 @@ public final class JointLaserGammaEngine {
         return SUBTITLE_ON_BLACK_TARGET_NITS + SUBTITLE_NR_GAIN_NITS * nrAdapt;
     }
 
+    public static double evaluateDynamicKneeForTest(double yP95, double yP995, double opticalL, double maxGain) {
+        return computeTargetDynamicKnee(yP95, yP995, opticalL, maxGain);
+    }
+
     private static double computeTargetDynamicKnee(double yP95, double yP995, double opticalL, double maxGain) {
         double safeL = clamp(opticalL, 0.0015, 1.0);
         double currentGain = Math.min(maxGain, 1.0 / safeL);
@@ -203,7 +283,64 @@ public final class JointLaserGammaEngine {
         }
         double specRatio = yP995 / Math.max(yP95, 1e-4);
         double specWeight = smoothstep(KNEE_SPEC_RATIO_MIN, KNEE_SPEC_RATIO_MAX, specRatio);
-        return KNEE_MAX - (KNEE_MAX - KNEE_MIN) * (specWeight * gainWeight);
+        // Protect broad elevated highlights (e.g. HDR sunlit clouds/explosions) under high LUT gain without touching low-luma scenes.
+        double broadHighlightWeight = smoothstep(0.16, 0.45, yP995) * smoothstep(0.08, 0.28, yP95);
+        double clipWeight = Math.max(specWeight, 0.80 * broadHighlightWeight);
+        return KNEE_MAX - (KNEE_MAX - KNEE_MIN) * (clipWeight * gainWeight);
+    }
+
+    private void clearDemandRing() {
+        demandRingHead = 0;
+        demandRingCount = 0;
+    }
+
+    private void pushDemandSample(double yDemand) {
+        demandRing[demandRingHead] = yDemand;
+        demandRingHead = (demandRingHead + 1) % DEMAND_RING_SIZE;
+        if (demandRingCount < DEMAND_RING_SIZE) {
+            demandRingCount++;
+        }
+    }
+
+    private double computeDemandOscillationRisk() {
+        if (demandRingCount < 5) {
+            return 0.0;
+        }
+        int n = demandRingCount;
+        int start = (demandRingHead - n + DEMAND_RING_SIZE) % DEMAND_RING_SIZE;
+        double prev = demandRing[start];
+        double prevDelta = 0.0;
+        boolean hasPrevDelta = false;
+        int reversals = 0;
+        double totalVar = 0.0;
+        double minVal = prev;
+        double maxVal = prev;
+        for (int k = 1; k < n; k++) {
+            double cur = demandRing[(start + k) % DEMAND_RING_SIZE];
+            if (cur < minVal) minVal = cur;
+            if (cur > maxVal) maxVal = cur;
+            double delta = cur - prev;
+            double absDelta = Math.abs(delta);
+            totalVar += absDelta;
+            if (absDelta > DEMAND_OSC_EPS) {
+                if (hasPrevDelta && (delta * prevDelta < 0.0)) {
+                    reversals++;
+                }
+                prevDelta = delta;
+                hasPrevDelta = true;
+            }
+            prev = cur;
+        }
+        double span = maxVal - minVal;
+        if (reversals < 2 || totalVar < 1e-4 || span < 0.015) {
+            return 0.0;
+        }
+        double end = demandRing[(start + n - 1) % DEMAND_RING_SIZE];
+        double netChange = Math.abs(end - demandRing[start]);
+        double flipRatio = clamp01(1.0 - (netChange / totalVar));
+        double revFactor = clamp01((reversals - 1.0) / 4.0);
+        double ampFactor = clamp01((span - 0.015) / 0.060);
+        return clamp01(flipRatio * revFactor * ampFactor);
     }
 
     private static int configFingerprint(ConfigStore.Settings cfg) {
@@ -269,10 +406,15 @@ public final class JointLaserGammaEngine {
             smoothedBimodal = -1.0;
             smoothedDarkFrac = -1.0;
             smoothedConcentration = -1.0;
+            smoothedStarfieldRelax = -1.0;
             adaptedNits = -1.0;
+            smoothedApl = -1.0;
+            smoothedP90 = -1.0;
+            smoothedP10 = -1.0;
             smoothedP95 = -1.0;
             smoothedP99 = -1.0;
             smoothedP995 = -1.0;
+            smoothedMaxGain = -1.0;
             ceilingHoldFrames = 0;
             latchedSubtitleOnlyBlack = false;
             subtitleExitFrames = 0;
@@ -281,17 +423,18 @@ public final class JointLaserGammaEngine {
             pendingCutDir = 0;
             staticSinceMs = 0L;
             staticAnchorL = -1.0;
+            clearDemandRing();
             lastTickMs = nowMs;
             return buildResult(1.0, smoothedL, 1.0, 0.0, -1.0, false, false, false,
-                    KNEE_MAX, 0.0, 0.0, baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode);
+                    KNEE_MAX, 0.0, 0.0, baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode, 33.0, true);
         }
 
         double wEff = Math.max(40.0, cfg.measuredPeakNits) * (safeCeiling / 1000.0);
         double safeContrast = clamp(cfg.nativeContrastRatio * (1.0 - OPTICAL_DRIFT_TOLERANCE), 900.0, 20000.0);
         double b0 = (wEff * (1.0 - 0.5 * OPTICAL_DRIFT_TOLERANCE)) / safeContrast;
 
-        double yApl = clamp01(m.linearAplPct / 100.0);
-        double yP90 = pctToLinear(m.p90LumaPct, isHdr);
+        double rawApl = clamp01(m.linearAplPct / 100.0);
+        double rawP90 = pctToLinear(m.p90LumaPct, isHdr);
         double yP95Luma = pctToLinear(m.p95LumaPct, isHdr);
         double yP95Chroma = pctToLinear(m.p95ChromaPct, isHdr);
         double rawP95 = Math.max(yP95Luma, yP95Chroma);
@@ -300,23 +443,41 @@ public final class JointLaserGammaEngine {
                 ? Math.min(250.0, (double) (nowMs - lastTickMs))
                 : 33.0;
 
+        boolean inCutNow = (nowMs <= cutModeUntilMs);
         double rawP99 = Math.max(rawP95, pctToLinear(m.p99LumaPct, isHdr));
         double rawP995 = Math.max(rawP99, Math.max(
                 pctToLinear(m.p995LumaPct, isHdr),
                 pctToLinear(m.p995ChromaPct, isHdr)));
         if (smoothedP95 < 0.0 || smoothedP99 < 0.0 || profileSwitched) {
+            smoothedApl = rawApl;
+            smoothedP90 = rawP90;
+            smoothedP10 = m.p10LumaPct;
             smoothedP95 = rawP95;
             smoothedP99 = rawP99;
             smoothedP995 = rawP995;
         } else {
-            double peakUpTau = m.shotCutDetected ? TAU_PEAK_UP_MS * 0.65 : TAU_PEAK_UP_MS;
-            double a95 = 1.0 - Math.exp(-dtMs / (rawP95 > smoothedP95 ? peakUpTau : TAU_PEAK_DOWN_MS));
-            double a99 = 1.0 - Math.exp(-dtMs / (rawP99 > smoothedP99 ? peakUpTau : TAU_PEAK_DOWN_MS));
-            double a995 = 1.0 - Math.exp(-dtMs / (rawP995 > smoothedP995 ? peakUpTau : TAU_PEAK_DOWN_MS));
+            double bodyUpTau = (m.shotCutDetected || inCutNow) ? 95.0 : TAU_BODY_UP_MS;
+            double bodyDownTau = (m.shotCutDetected || inCutNow) ? 130.0 : TAU_BODY_DOWN_MS;
+            double aApl = 1.0 - Math.exp(-dtMs / (rawApl > smoothedApl ? bodyUpTau : bodyDownTau));
+            double aP90 = 1.0 - Math.exp(-dtMs / (rawP90 > smoothedP90 ? bodyUpTau : bodyDownTau));
+            double aP10 = 1.0 - Math.exp(-dtMs / bodyDownTau);
+            smoothedApl += aApl * (rawApl - smoothedApl);
+            smoothedP90 += aP90 * (rawP90 - smoothedP90);
+            smoothedP10 += aP10 * (m.p10LumaPct - smoothedP10);
+
+            double peakUpTau = inCutNow
+                    ? (TAU_PEAK_UP_MS * 0.45)
+                    : (m.shotCutDetected ? (TAU_PEAK_UP_MS * 0.65) : TAU_PEAK_UP_MS);
+            double peakDownTau = inCutNow ? (TAU_PEAK_DOWN_MS * 0.35) : TAU_PEAK_DOWN_MS;
+            double a95 = 1.0 - Math.exp(-dtMs / (rawP95 > smoothedP95 ? peakUpTau : peakDownTau));
+            double a99 = 1.0 - Math.exp(-dtMs / (rawP99 > smoothedP99 ? peakUpTau : peakDownTau));
+            double a995 = 1.0 - Math.exp(-dtMs / (rawP995 > smoothedP995 ? peakUpTau : peakDownTau));
             smoothedP95 += a95 * (rawP95 - smoothedP95);
             smoothedP99 += a99 * (rawP99 - smoothedP99);
             smoothedP995 += a995 * (rawP995 - smoothedP995);
         }
+        double yApl = smoothedApl;
+        double yP90 = smoothedP90;
         double yP95 = smoothedP95;
         double yP99 = Math.max(yP95, smoothedP99);
         double yP995 = Math.max(yP99, smoothedP995);
@@ -349,15 +510,14 @@ public final class JointLaserGammaEngine {
         }
         double tAdapt = toTrolands(adaptedNits, areaDeg2);
         double tScene = toTrolands(frameNits, areaDeg2);
-        // Use current scene Trolands for LUT Bartleson-Breneman / De Vries-Rose so shadows never creep post-cut
+        // Use smoothed current scene Trolands for LUT Bartleson-Breneman / De Vries-Rose so shadows never creep post-cut or shimmer
         double tLut = tScene;
         double darkFactor = 1.0 - smoothstep(10.0, 120.0, tAdapt);
         double dropRatio = clamp(Math.log(Math.max(1.0, tAdapt / Math.max(0.1, tScene))), 0.0, 3.0);
 
         boolean nativeAutoMode = autoMode && !autoPlus;
-        boolean enterSubOnly = (m.linearAplPct < 0.06)
-                && (m.p995LumaPct >= 10.0 && m.p995LumaPct < 24.0)
-                && (m.maxRgb > 135);
+        boolean coldStart = (smoothedL < 0.0 || profileSwitched);
+        boolean enterSubOnly;
         if (nativeAutoMode) {
             // Stricter entry + debounce so dark ship/starfield scenes do not trigger it
             boolean strictCandidate = (m.linearAplPct < 0.03)
@@ -369,11 +529,29 @@ public final class JointLaserGammaEngine {
                 subtitleEnterFrames++;
             }
             enterSubOnly = strictCandidate && subtitleEnterFrames >= NATIVE_SUB_ENTER_FRAMES;
+        } else {
+            boolean subCandidate = (m.linearAplPct < 0.06)
+                    && (m.p995LumaPct >= 10.0 && m.p995LumaPct < 24.0)
+                    && (m.maxRgb > 135);
+            if (coldStart) {
+                enterSubOnly = subCandidate;
+                subtitleEnterFrames = subCandidate ? NON_NATIVE_SUB_ENTER_FRAMES : 0;
+            } else {
+                if (!subCandidate) {
+                    subtitleEnterFrames = 0;
+                } else if (!m.duplicateFrame && subtitleEnterFrames < 1000) {
+                    subtitleEnterFrames++;
+                }
+                enterSubOnly = subCandidate && subtitleEnterFrames >= NON_NATIVE_SUB_ENTER_FRAMES;
+            }
         }
         boolean exitSubOnlyNow = m.shotCutDetected
                 || m.linearAplPct >= 0.40
                 || m.p995LumaPct >= 28.0;
-        boolean exitSubOnlySoft = (m.linearAplPct >= 0.12) || (m.p995LumaPct >= 22.0) || (m.maxRgb < 105);
+        boolean exitSubOnlySoft = (m.linearAplPct >= 0.12)
+                || (m.p995LumaPct >= 22.0)
+                || (m.maxRgb < 105)
+                || (m.p995LumaPct < 6.0);
         if (enterSubOnly) {
             latchedSubtitleOnlyBlack = true;
             subtitleExitFrames = 0;
@@ -383,7 +561,7 @@ public final class JointLaserGammaEngine {
                 subtitleExitFrames = 0;
             } else if (exitSubOnlySoft) {
                 subtitleExitFrames++;
-                if (subtitleExitFrames >= 2) {
+                if (subtitleExitFrames >= 3) {
                     latchedSubtitleOnlyBlack = false;
                     subtitleExitFrames = 0;
                 }
@@ -407,10 +585,17 @@ public final class JointLaserGammaEngine {
                     ? Math.max(bodyMass / 0.45, yP95 / 0.65)
                     : Math.max(bodyMass / 0.38, yP95 / 0.56);
 
-            double starfieldRelax = smoothstep(0.25, 0.60, smoothedBimodal)
+            double rawStarfieldRelax = smoothstep(0.25, 0.60, smoothedBimodal)
                     * smoothstep(0.80, 0.90, smoothedDarkFrac)
                     * (1.0 - smoothstep(0.02, 0.07, yP95))
                     * (1.0 - 0.70 * clamp01(smoothedConcentration));
+            if (smoothedStarfieldRelax < 0.0 || coldStart) {
+                smoothedStarfieldRelax = rawStarfieldRelax;
+            } else {
+                double sfAlpha = 1.0 - Math.exp(-dtMs / TAU_BIMODAL_MS);
+                smoothedStarfieldRelax += sfAlpha * (rawStarfieldRelax - smoothedStarfieldRelax);
+            }
+            double starfieldRelax = smoothedStarfieldRelax;
             double baseP99Scale = autoPlus ? 0.85 : (1.0 / 0.88);
             double baseSpecScale = autoPlus ? 0.76 : (1.0 / 0.90);
             double starFloorScale = autoPlus ? 0.35 : 0.42;
@@ -471,8 +656,15 @@ public final class JointLaserGammaEngine {
             staticAnchorL = -1.0;
             ceilingHoldFrames = 0;
             latchedTargetL = lRaw;
+            clearDemandRing();
             cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
         }
+
+        double rawDemandSample = Math.sqrt(clamp01(Math.max(0.45 * rawP90 + 0.55 * rawP95, rawP995)));
+        if (!m.duplicateFrame) {
+            pushDemandSample(rawDemandSample);
+        }
+        double oscRisk = computeDemandOscillationRisk();
 
         boolean isStaticUi = false;
         boolean hasVisibleContentForHold = subtitleOnlyBlack
@@ -499,17 +691,32 @@ public final class JointLaserGammaEngine {
             latchedTargetL = lRaw;
             smoothedKnee = computeTargetDynamicKnee(yP95, yP995, smoothedL, baseMaxGain);
             lastTickMs = nowMs;
+            holdScatterNits = bScatterNits;
+            holdTrolands = tLut;
+            holdBimodalScore = smoothedBimodal;
+            holdP10LumaPct = smoothedP10;
+            hasHoldSnapshot = true;
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, tLut, false,
-                    subtitleOnlyBlack, isStaticUi, smoothedKnee, smoothedBimodal, m.p10LumaPct,
-                    baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode);
+                    subtitleOnlyBlack, isStaticUi, smoothedKnee, smoothedBimodal, smoothedP10,
+                    baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode, dtMs, true);
         }
 
         if (isStaticUi) {
             lastTickMs = nowMs;
-            return buildResult(smoothedL, smoothedL, yDemand, bScatterNits, tLut, false,
-                    subtitleOnlyBlack, true, smoothedKnee, smoothedBimodal, m.p10LumaPct,
-                    baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode);
+            double useScatter = hasHoldSnapshot ? holdScatterNits : bScatterNits;
+            double useTrolands = hasHoldSnapshot ? holdTrolands : tLut;
+            double useBimodal = hasHoldSnapshot ? holdBimodalScore : smoothedBimodal;
+            double useP10 = hasHoldSnapshot ? holdP10LumaPct : smoothedP10;
+            return buildResult(smoothedL, smoothedL, yDemand, useScatter, useTrolands, false,
+                    subtitleOnlyBlack, true, smoothedKnee, useBimodal, useP10,
+                    baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode, dtMs, false);
         }
+
+        holdScatterNits = bScatterNits;
+        holdTrolands = tLut;
+        holdBimodalScore = smoothedBimodal;
+        holdP10LumaPct = smoothedP10;
+        hasHoldSnapshot = true;
 
         lastTickMs = nowMs;
 
@@ -519,10 +726,13 @@ public final class JointLaserGammaEngine {
         if (!m.duplicateFrame) {
             if (pendingCut) {
                 boolean flashSustained = (dir > 0)
-                        ? (rawP995 >= smoothedP995 * 0.85 || yApl >= 0.05)
+                        ? (rawP995 >= smoothedP995 * 0.85 || rawApl >= 0.05)
                         : (rawP995 <= smoothedP995 * 1.15);
                 if (dir == pendingCutDir && dir != 0 && flashSustained) {
                     cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
+                    clearDemandRing();
+                    pushDemandSample(rawDemandSample);
+                    oscRisk = 0.0;
                 }
                 pendingCut = false;
                 pendingCutDir = 0;
@@ -534,6 +744,8 @@ public final class JointLaserGammaEngine {
         }
 
         boolean inCutWindow = (nowMs <= cutModeUntilMs);
+        double oscHystMult = inCutWindow ? 1.0 : (1.0 + 0.90 * oscRisk);
+        double oscTauMult = inCutWindow ? 1.0 : (1.0 + 0.85 * oscRisk);
         if (latchedTargetL < 0.0) {
             latchedTargetL = smoothedL;
         }
@@ -543,13 +755,18 @@ public final class JointLaserGammaEngine {
         } else {
             ceilingHoldFrames = 0;
         }
-        double effectiveHyst = (subtitleOnlyBlack && lRaw < latchedTargetL)
+        double effectiveHyst = ((subtitleOnlyBlack && lRaw < latchedTargetL)
                 ? Math.max(hystBand, 0.06)
-                : hystBand;
+                : hystBand) * oscHystMult;
         double requiredOptDelta = Math.max(effectiveHyst * Math.max(0.01, latchedTargetL), MIN_OPTICAL_HYSTERESIS);
+        boolean activelyRampingSameDir = Math.abs(latchedTargetL - smoothedL) > (requiredOptDelta * 0.5)
+                && ((lRaw - smoothedL) * (latchedTargetL - smoothedL) > 0.0);
+        boolean enteringFloorFromAbove = (lRaw <= floorRatio + 0.0005)
+                && (latchedTargetL > floorRatio + 0.0005);
         if (inCutWindow
                 || ceilingHoldFrames >= CEILING_HOLD_REQUIRED_FRAMES
-                || lRaw <= floorRatio + 0.002
+                || enteringFloorFromAbove
+                || activelyRampingSameDir
                 || anchorAbsDiff >= requiredOptDelta) {
             latchedTargetL = lRaw;
         }
@@ -564,7 +781,7 @@ public final class JointLaserGammaEngine {
             boolean goingUp = lEffectiveTarget > smoothedL;
             double tau = inCutWindow
                     ? (goingUp ? TAU_UP_CUT_MS : TAU_DOWN_CUT_MS)
-                    : (goingUp ? TAU_UP_STEADY_MS : tauDownSteady);
+                    : ((goingUp ? TAU_UP_STEADY_MS : tauDownSteady) * oscTauMult);
             double alpha = 1.0 - Math.exp(-dtMs / tau);
             double logCur = Math.log(Math.max(0.0015, smoothedL));
             double logTgt = Math.log(Math.max(0.0015, lEffectiveTarget));
@@ -572,17 +789,21 @@ public final class JointLaserGammaEngine {
         }
 
         double targetKnee = computeTargetDynamicKnee(yP95, yP995, smoothedL, baseMaxGain);
-        if (inCutWindow || profileSwitched) {
+        if (profileSwitched) {
             smoothedKnee = targetKnee;
         } else {
-            double kneeTau = (targetKnee < smoothedKnee) ? TAU_KNEE_DOWN_MS : TAU_KNEE_UP_MS;
+            double kneeTau = inCutWindow
+                    ? TAU_KNEE_CUT_MS
+                    : ((targetKnee < smoothedKnee) ? TAU_KNEE_DOWN_MS : TAU_KNEE_UP_MS);
             double kneeAlpha = 1.0 - Math.exp(-dtMs / kneeTau);
             smoothedKnee += kneeAlpha * (targetKnee - smoothedKnee);
         }
 
-        return buildResult(lRaw, smoothedL, yDemand, bScatterNits, tLut, inCutWindow,
-                subtitleOnlyBlack, false, smoothedKnee, smoothedBimodal, m.p10LumaPct,
-                baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode);
+        StepResult res = buildResult(lRaw, smoothedL, yDemand, bScatterNits, tLut, inCutWindow,
+                subtitleOnlyBlack, false, smoothedKnee, smoothedBimodal, smoothedP10,
+                baseMaxGain, safeCeiling, safeFloor, isHdr, cfg, lensDispMode, dtMs, profileSwitched);
+        res.oscillationRisk = inCutWindow ? 0.0 : oscRisk;
+        return res;
     }
 
     public static double hdrPctToDisplayLinear(double lumaPct) {
@@ -617,14 +838,23 @@ public final class JointLaserGammaEngine {
             int floorLaser,
             boolean isHdr,
             ConfigStore.Settings cfg,
-            int lensDispMode
+            int lensDispMode,
+            double dtMs,
+            boolean snapGain
     ) {
         int laser = DynamicLutSolver.opticalToLaser(smoothedL, ceilingLaser, floorLaser, cfg.laserCurveMode, lensDispMode);
         double appliedL = DynamicLutSolver.laserToOptical(laser, ceilingLaser, cfg.laserCurveMode, lensDispMode);
 
         boolean nativeAutoCfg = ConfigStore.isAutoMode(cfg.engineMode) && cfg.engineMode != ConfigStore.MODE_AUTO_PLUS;
         // Auto Nativo: no hard 2.6 gain cap (it throttled dark scenes); other modes keep it
-        double effectiveMaxGain = (subtitleOnlyBlack && !nativeAutoCfg) ? Math.min(baseMaxGain, 2.6) : baseMaxGain;
+        double targetMaxGain = (subtitleOnlyBlack && !nativeAutoCfg) ? Math.min(baseMaxGain, 2.6) : baseMaxGain;
+        if (smoothedMaxGain < 0.0 || snapGain) {
+            smoothedMaxGain = targetMaxGain;
+        } else if (!staticUiHold) {
+            double gAlpha = 1.0 - Math.exp(-dtMs / TAU_GAIN_TRANSITION_MS);
+            smoothedMaxGain += gAlpha * (targetMaxGain - smoothedMaxGain);
+        }
+        double effectiveMaxGain = smoothedMaxGain;
 
         DynamicLutSolver.Result lutRes = DynamicLutSolver.solve(
                 appliedL,
@@ -651,8 +881,73 @@ public final class JointLaserGammaEngine {
         out.intraSceneScatterNits = bScatterNits;
         out.fastCutActive = fastCutActive;
         out.staticUiHold = staticUiHold;
+        out.lutTrolands = adaptedTrolands;
+        out.lutBimodalScore = bimodalScore;
+        out.lutP10LumaPct = p10LumaPct;
         out.lutResult = lutRes;
         return out;
+    }
+
+    public static int computeEffectiveLaserDeadband(
+            int lastAppliedLaser,
+            int targetLaser,
+            int prevDir,
+            boolean smoothRampActive
+    ) {
+        return computeEffectiveLaserDeadband(lastAppliedLaser, targetLaser, prevDir, smoothRampActive, 0.0);
+    }
+
+    public static int computeEffectiveLaserDeadband(
+            int lastAppliedLaser,
+            int targetLaser,
+            int prevDir,
+            boolean smoothRampActive,
+            double oscillationRisk
+    ) {
+        if (lastAppliedLaser <= 0) return 0;
+        int dir = Integer.compare(targetLaser, lastAppliedLaser);
+        boolean reversing = (dir != 0 && prevDir != 0 && dir != prevDir);
+        double safeOsc = clamp01(oscillationRisk);
+        int extraRev = (reversing && safeOsc >= 0.20) ? (int) Math.round(2.0 * safeOsc) : 0;
+        if (lastAppliedLaser < 220) {
+            if (smoothRampActive || !reversing) {
+                return 0;
+            }
+            return 2 + extraRev;
+        }
+        if (smoothRampActive && !reversing) {
+            return 1;
+        }
+        int base = Math.max(2, Math.min(5, lastAppliedLaser / 150));
+        return reversing ? Math.min(8, base + 1 + extraRev) : base;
+    }
+
+    /** Re-solves the hardware LUT for the exact committed laser level so Laser and LUT never mismatch. */
+    public static DynamicLutSolver.Result solveLutForLaser(
+            StepResult base,
+            int commitLaser,
+            int ceilingLaser,
+            boolean isHdr,
+            ConfigStore.Settings cfg,
+            int lensDispMode
+    ) {
+        double commitL = DynamicLutSolver.laserToOptical(
+                commitLaser, ceilingLaser, cfg.laserCurveMode, lensDispMode);
+        double knee = (base.lutResult != null) ? base.lutResult.effectiveKnee : KNEE_MAX;
+        return DynamicLutSolver.solve(
+                commitL,
+                true,
+                base.effectiveMaxGain,
+                knee,
+                cfg.shadowExpansion,
+                isHdr,
+                cfg.nativeContrastRatio,
+                cfg.simContrastToePct / 100.0,
+                base.lutBimodalScore,
+                base.lutP10LumaPct,
+                base.lutTrolands,
+                base.intraSceneScatterNits
+        );
     }
 
     private static double pupilDiameterMm(double nits, double areaDeg2) {
