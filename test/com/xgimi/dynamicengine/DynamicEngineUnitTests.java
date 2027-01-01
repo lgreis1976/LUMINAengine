@@ -66,6 +66,7 @@ public final class DynamicEngineUnitTests {
         testDissolveAntiPumpAndBroadHdrHighlightAntiClip();
         testOutputPumpSubFrameInterpolationAndExclusiveSync();
         testSmoothRgbTrimBlendAndSeedKneePreservation();
+        testV211LaserStabilizationAndUnthrottledFftbTarget();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -2254,6 +2255,47 @@ public final class DynamicEngineUnitTests {
         JointLaserGammaEngine.StepResult res = eng.step(dark, 1033L, true, 1000, cfg, 0);
         check("seedFromAppliedLaser preserves appliedKnee across FFTB handoff",
                 res.lutResult.effectiveKnee < 0.84);
+    }
+
+    private static void testV211LaserStabilizationAndUnthrottledFftbTarget() {
+        check("OutputPump sub-step interval fits inside 33ms control loop (<=15ms)",
+                OutputPump.DEFAULT_SUB_STEP_INTERVAL_MS <= 15L);
+
+        ConfigStore.Settings cfg = new ConfigStore.Settings();
+        cfg.enabled = true;
+        cfg.selectIrisSlot(ConfigStore.IRIS_F40);
+        cfg.engineMode = ConfigStore.MODE_AUTO_NATIVE;
+
+        // 1. After initial 350ms peak-cut settle, transient downward flicker inside 350..850ms is damped by 850ms peakDownTau
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        FrameMetrics dark = makeMetrics(0.3, 10.0, 14.0, 22.0, 0.92, false);
+        eng.step(dark, 1000L, true, 1000, cfg);
+        FrameMetrics litCut = makeMetrics(4.0, 42.0, 50.0, 60.0, 0.35, true);
+        eng.step(litCut, 1040L, true, 1000, cfg);
+        FrameMetrics litSteady = makeMetrics(4.0, 42.0, 50.0, 60.0, 0.35, false);
+        JointLaserGammaEngine.StepResult at420ms = null;
+        for (int i = 1; i <= 10; i++) {
+            at420ms = eng.step(litSteady, 1040L + i * 40L, true, 1000, cfg);
+        }
+        FrameMetrics briefDip = makeMetrics(1.2, 22.0, 26.0, 32.0, 0.70, false);
+        JointLaserGammaEngine.StepResult afterDip = eng.step(briefDip, 1480L, true, 1000, cfg);
+        check("post-cut >350ms transient downward dip resists sudden laser collapse",
+                at420ms != null && (at420ms.targetLaser - afterDip.targetLaser) <= 25);
+
+        // 2. Unthrottled targetOpticalRatio exceeds 560ms-throttled targetLaser when seeded at floor=3
+        JointLaserGammaEngine wakeEng = new JointLaserGammaEngine();
+        wakeEng.seedFromAppliedLaser(3, 1000, cfg, 0, 2000L);
+        FrameMetrics desertFade = makeMetrics(8.0, 38.0, 46.0, 58.0, 0.15, false);
+        JointLaserGammaEngine.StepResult fadeStep = wakeEng.step(desertFade, 2033L, true, 1000, cfg);
+        int unthrottledResume = DynamicLutSolver.opticalToLaser(
+                fadeStep.targetOpticalRatio, 1000, fadeStep.effectiveFloorLaser, cfg.laserCurveMode, 0);
+        check("FADING_IN unthrottled targetOpticalRatio climbs out of low-laser tint zone faster than seeded 560ms ramp",
+                unthrottledResume > fadeStep.targetLaser + 150 && unthrottledResume > 300);
+
+        // 3. Reversal deadband strengthens on mid/high laser without breaking 0-deadband low-laser ramps
+        check("mid-laser reversal deadband suppresses chatter while low-laser monotonic remains 0",
+                JointLaserGammaEngine.computeEffectiveLaserDeadband(300, 297, 1, false, 0.3) >= 4
+                        && JointLaserGammaEngine.computeEffectiveLaserDeadband(80, 81, 1, false, 0.0) == 0);
     }
 
     private static void fillRect(byte[] buf, int strideW, int y0, int y1, int x0, int x1, int greyVal) {

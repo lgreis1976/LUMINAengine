@@ -41,6 +41,7 @@ public final class JointLaserGammaEngine {
     private static final double TAU_UP_CUT_MS = 120.0;
     private static final double TAU_DOWN_CUT_MS = 200.0;
     private static final long CUT_ACTIVE_WINDOW_MS = 850L;
+    private static final long PEAK_CUT_ACCEL_WINDOW_MS = 350L;
 
     private static final double TAU_PEAK_UP_MS = 320.0;
     private static final double TAU_PEAK_DOWN_MS = 850.0;
@@ -106,6 +107,7 @@ public final class JointLaserGammaEngine {
 
     private boolean pendingCut = false;
     private int pendingCutDir = 0;
+    private long cutStartedMs = 0L;
     private long cutModeUntilMs = 0L;
     private int lastEngineMode = -1;
     private int lastIrisMode = -1;
@@ -144,6 +146,7 @@ public final class JointLaserGammaEngine {
         staticAnchorL = -1.0;
         pendingCut = false;
         pendingCutDir = 0;
+        cutStartedMs = 0L;
         cutModeUntilMs = 0L;
         lastEngineMode = -1;
         lastIrisMode = -1;
@@ -189,6 +192,7 @@ public final class JointLaserGammaEngine {
         staticAnchorL = -1.0;
         pendingCut = false;
         pendingCutDir = 0;
+        cutStartedMs = 0L;
         cutModeUntilMs = 0L;
     }
 
@@ -444,6 +448,8 @@ public final class JointLaserGammaEngine {
                 : 33.0;
 
         boolean inCutNow = (nowMs <= cutModeUntilMs);
+        boolean inPeakCutAccel = inCutNow
+                && (cutStartedMs <= 0L || (nowMs - cutStartedMs) <= PEAK_CUT_ACCEL_WINDOW_MS);
         double rawP99 = Math.max(rawP95, pctToLinear(m.p99LumaPct, isHdr));
         double rawP995 = Math.max(rawP99, Math.max(
                 pctToLinear(m.p995LumaPct, isHdr),
@@ -456,8 +462,8 @@ public final class JointLaserGammaEngine {
             smoothedP99 = rawP99;
             smoothedP995 = rawP995;
         } else {
-            double bodyUpTau = (m.shotCutDetected || inCutNow) ? 95.0 : TAU_BODY_UP_MS;
-            double bodyDownTau = (m.shotCutDetected || inCutNow) ? 130.0 : TAU_BODY_DOWN_MS;
+            double bodyUpTau = (m.shotCutDetected || inPeakCutAccel) ? 95.0 : TAU_BODY_UP_MS;
+            double bodyDownTau = (m.shotCutDetected || inPeakCutAccel) ? 130.0 : TAU_BODY_DOWN_MS;
             double aApl = 1.0 - Math.exp(-dtMs / (rawApl > smoothedApl ? bodyUpTau : bodyDownTau));
             double aP90 = 1.0 - Math.exp(-dtMs / (rawP90 > smoothedP90 ? bodyUpTau : bodyDownTau));
             double aP10 = 1.0 - Math.exp(-dtMs / bodyDownTau);
@@ -465,10 +471,10 @@ public final class JointLaserGammaEngine {
             smoothedP90 += aP90 * (rawP90 - smoothedP90);
             smoothedP10 += aP10 * (m.p10LumaPct - smoothedP10);
 
-            double peakUpTau = inCutNow
+            double peakUpTau = inPeakCutAccel
                     ? (TAU_PEAK_UP_MS * 0.45)
                     : (m.shotCutDetected ? (TAU_PEAK_UP_MS * 0.65) : TAU_PEAK_UP_MS);
-            double peakDownTau = inCutNow ? (TAU_PEAK_DOWN_MS * 0.35) : TAU_PEAK_DOWN_MS;
+            double peakDownTau = inPeakCutAccel ? (TAU_PEAK_DOWN_MS * 0.35) : TAU_PEAK_DOWN_MS;
             double a95 = 1.0 - Math.exp(-dtMs / (rawP95 > smoothedP95 ? peakUpTau : peakDownTau));
             double a99 = 1.0 - Math.exp(-dtMs / (rawP99 > smoothedP99 ? peakUpTau : peakDownTau));
             double a995 = 1.0 - Math.exp(-dtMs / (rawP995 > smoothedP995 ? peakUpTau : peakDownTau));
@@ -657,6 +663,7 @@ public final class JointLaserGammaEngine {
             ceilingHoldFrames = 0;
             latchedTargetL = lRaw;
             clearDemandRing();
+            cutStartedMs = nowMs;
             cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
         }
 
@@ -729,6 +736,7 @@ public final class JointLaserGammaEngine {
                         ? (rawP995 >= smoothedP995 * 0.85 || rawApl >= 0.05)
                         : (rawP995 <= smoothedP995 * 1.15);
                 if (dir == pendingCutDir && dir != 0 && flashSustained) {
+                    cutStartedMs = nowMs;
                     cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
                     clearDemandRing();
                     pushDemandSample(rawDemandSample);
@@ -744,8 +752,8 @@ public final class JointLaserGammaEngine {
         }
 
         boolean inCutWindow = (nowMs <= cutModeUntilMs);
-        double oscHystMult = inCutWindow ? 1.0 : (1.0 + 0.90 * oscRisk);
-        double oscTauMult = inCutWindow ? 1.0 : (1.0 + 0.85 * oscRisk);
+        double oscHystMult = inCutWindow ? 1.0 : (1.0 + 1.15 * oscRisk);
+        double oscTauMult = inCutWindow ? 1.0 : (1.0 + 1.10 * oscRisk);
         if (latchedTargetL < 0.0) {
             latchedTargetL = smoothedL;
         }
@@ -759,7 +767,8 @@ public final class JointLaserGammaEngine {
                 ? Math.max(hystBand, 0.06)
                 : hystBand) * oscHystMult;
         double requiredOptDelta = Math.max(effectiveHyst * Math.max(0.01, latchedTargetL), MIN_OPTICAL_HYSTERESIS);
-        boolean activelyRampingSameDir = Math.abs(latchedTargetL - smoothedL) > (requiredOptDelta * 0.5)
+        boolean activelyRampingSameDir = (oscRisk < 0.25)
+                && Math.abs(latchedTargetL - smoothedL) > (requiredOptDelta * 0.5)
                 && ((lRaw - smoothedL) * (latchedTargetL - smoothedL) > 0.0);
         boolean enteringFloorFromAbove = (lRaw <= floorRatio + 0.0005)
                 && (latchedTargetL > floorRatio + 0.0005);
@@ -908,7 +917,7 @@ public final class JointLaserGammaEngine {
         int dir = Integer.compare(targetLaser, lastAppliedLaser);
         boolean reversing = (dir != 0 && prevDir != 0 && dir != prevDir);
         double safeOsc = clamp01(oscillationRisk);
-        int extraRev = (reversing && safeOsc >= 0.20) ? (int) Math.round(2.0 * safeOsc) : 0;
+        int extraRev = (reversing && safeOsc >= 0.20) ? (int) Math.round(3.0 * safeOsc) : 0;
         if (lastAppliedLaser < 220) {
             if (smoothRampActive || !reversing) {
                 return 0;
@@ -919,7 +928,7 @@ public final class JointLaserGammaEngine {
             return 1;
         }
         int base = Math.max(2, Math.min(5, lastAppliedLaser / 150));
-        return reversing ? Math.min(8, base + 1 + extraRev) : base;
+        return reversing ? Math.min(10, base + 2 + extraRev) : base;
     }
 
     /** Re-solves the hardware LUT for the exact committed laser level so Laser and LUT never mismatch. */

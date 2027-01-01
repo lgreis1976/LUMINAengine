@@ -239,7 +239,7 @@ public final class OverlayController {
                             snap.linearGain, hCfg.simContrastToePct, tempStr, snap.fftbState,
                             snap.bypassActive ? " [BYPASS]" : (snap.fastCutActive ? " [CUT]" : "")));
                 } else {
-                    hudText.setText("LUMINAengine v2.1: STOPPED (ENGINE OFF)");
+                    hudText.setText("LUMINAengine v2.1.1: STOPPED (ENGINE OFF)");
                 }
             }
             if (panelVisible && pBtnBypass != null) {
@@ -284,7 +284,7 @@ public final class OverlayController {
             hudText.setTextSize(12f);
             hudText.setTypeface(Typeface.MONOSPACE);
             hudText.setSingleLine(true);
-            hudText.setText("LUMINAengine v2.1 — Initializing...");
+            hudText.setText("LUMINAengine v2.1.1 — Initializing...");
             box.addView(hudText);
 
             final int topMarginPx = dp(uiCtx, 10);
@@ -381,7 +381,7 @@ public final class OverlayController {
             card.setPadding(pad, pad, pad, pad);
 
             TextView title = new TextView(uiCtx);
-            title.setText("LUMINAengine v2.1 QUICK TUNE");
+            title.setText("LUMINAengine v2.1.1 QUICK TUNE");
             title.setTextColor(Color.parseColor("#22D3EE"));
             title.setTextSize(14f);
             title.setTypeface(Typeface.DEFAULT_BOLD);

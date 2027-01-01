@@ -7,8 +7,8 @@ package com.xgimi.dynamicengine;
  */
 public final class OutputPump {
 
-    public static final long DEFAULT_SUB_STEP_INTERVAL_MS = 18L;
-    private static final long SUB_STEP_PHASE_LEAD_MS = 8L;
+    public static final long DEFAULT_SUB_STEP_INTERVAL_MS = 14L;
+    private static final long SUB_STEP_PHASE_LEAD_MS = 6L;
 
     public interface HardwareSink {
         int getLastAppliedLaser();

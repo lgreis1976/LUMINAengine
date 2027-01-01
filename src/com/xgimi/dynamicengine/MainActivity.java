@@ -147,7 +147,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("LUMINAengine v2.1");
+        tvTitle.setText("LUMINAengine v2.1.1");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -307,7 +307,7 @@ public final class MainActivity extends Activity {
         rightCard.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TextView cardTitle = new TextView(this);
-        cardTitle.setText("LIVE ENGINE TELEMETRY (v2.1)");
+        cardTitle.setText("LIVE ENGINE TELEMETRY (v2.1.1)");
         cardTitle.setTextColor(Color.parseColor("#22D3EE"));
         cardTitle.setTextSize(13f);
         cardTitle.setTypeface(Typeface.DEFAULT_BOLD);

@@ -422,7 +422,7 @@ public final class DynamicEngineService extends Service {
                 activeSettings = next;
                 overlay.setCachedSettings(next);
                 if (next.enabled) {
-                    startForeground(NOTIF_ID, buildNotification("LUMINAengine v2.1 Active — Calibrated Laser + 12-bit LUT + FFTB + BLE"));
+                    startForeground(NOTIF_ID, buildNotification("LUMINAengine v2.1.1 Active — Calibrated Laser + 12-bit LUT + FFTB + BLE"));
                     startLoop();
                     overlay.setHudVisible(next.hudEnabled);
                 } else {
@@ -466,7 +466,7 @@ public final class DynamicEngineService extends Service {
             overlay.setCachedSettings(loaded);
         }
 
-        startForeground(NOTIF_ID, buildNotification("LUMINAengine v2.1 Active — Calibrated Laser + 12-bit LUT + FFTB + BLE"));
+        startForeground(NOTIF_ID, buildNotification("LUMINAengine v2.1.1 Active — Calibrated Laser + 12-bit LUT + FFTB + BLE"));
 
         if (ACTION_TOGGLE_PANEL.equals(action)) {
             if (loaded.enabled) {
@@ -1072,7 +1072,20 @@ public final class DynamicEngineService extends Service {
 
                     if (fftbAllowed && captured) {
                         int curLaserForFade = (lastAppliedLaser > 0) ? lastAppliedLaser : baselineCeilingLaser;
-                        int resumeTarget = (jointRes != null) ? jointRes.targetLaser : lastResumeLaser;
+                        int resumeTarget = lastResumeLaser;
+                        if (jointRes != null) {
+                            if (fftbEngine.getState() == FftbEngine.STATE_FADING_IN) {
+                                int unthrottledTarget = DynamicLutSolver.opticalToLaser(
+                                        jointRes.targetOpticalRatio,
+                                        baselineCeilingLaser,
+                                        jointRes.effectiveFloorLaser,
+                                        cfg.laserCurveMode,
+                                        safeLensMode);
+                                resumeTarget = Math.max(jointRes.targetLaser, unthrottledTarget);
+                            } else {
+                                resumeTarget = jointRes.targetLaser;
+                            }
+                        }
                         FftbEngine.Step fStep = fftbEngine.evaluateWithFade(
                                 metrics,
                                 nowMs,
@@ -1105,6 +1118,19 @@ public final class DynamicEngineService extends Service {
                         } else if (fStep.action == FftbEngine.ACTION_OPEN_LASER) {
                             fftbTookOwnership = true;
                             openedLaserGateThisTick = true;
+                            if (hw.isTvReady()) {
+                                boolean nowHdr = hw.isPlayingHdr();
+                                if (nowHdr != prevHdr) {
+                                    prevHdr = nowHdr;
+                                    hdrType = hw.getHdrType();
+                                    picMode = hw.getPictureMode();
+                                    prevPicMode = picMode;
+                                    hdrFormat = hw.detectHdrFormat(hdrType, picMode, prevHdr);
+                                    baselineGammaLevel = hw.getTvGammaLevel();
+                                    baselineGammaWasHdr = nowHdr;
+                                    lastStatusPollMs = 0L;
+                                }
+                            }
                             if (!bypass) {
                                 jointEngine.reset();
                                 if (!fStep.handoffToEngine) {
@@ -1140,10 +1166,10 @@ public final class DynamicEngineService extends Service {
                             final boolean[] wroteWake = { false };
                             outputPump.runExclusive(() -> {
                                 commitLutIfChanged(hw, fWakeLut, wakeLaser, fWakeCfg, fWakeGain, fWakeKnee, safeLensMode);
-                                ensureLaserGateOpen(hw);
                                 boolean w = commitLaserIfChanged(hw, wakeLaser);
-                                if (!w && wakeLaser > HW_MIN_LASER) {
-                                    w = syncLaserLevelDirect(hw, wakeLaser);
+                                ensureLaserGateOpen(hw);
+                                if (wakeLaser > HW_MIN_LASER) {
+                                    w = syncLaserLevelDirect(hw, wakeLaser) || w;
                                 }
                                 wroteWake[0] = w;
                             });
@@ -1300,9 +1326,16 @@ public final class DynamicEngineService extends Service {
                                     && lutCfgMatches
                                     && lastAppliedLaser > 0
                                     && Math.abs(jointRes.targetLaser - lastAppliedLaser) <= activeDeadband
-                                    && jointRes.targetLaser < baselineCeilingLaser;
-                            boolean holdKneeDeadband = Math.abs(jointRes.lutResult.effectiveKnee - lastAppliedKnee) <= 0.015;
-                            boolean holdGainDeadband = Math.abs(jointRes.lutResult.linearGain - lastAppliedGain) <= 0.03;
+                                    && (jointRes.targetLaser == lastAppliedLaser
+                                            || jointRes.targetLaser < baselineCeilingLaser);
+                            int prevCommitLaser = lastAppliedLaser;
+                            int commitLaser = holdLaserDeadband ? lastAppliedLaser : jointRes.targetLaser;
+                            DynamicLutSolver.Result resolvedLut = (commitLaser == jointRes.targetLaser)
+                                    ? jointRes.lutResult
+                                    : JointLaserGammaEngine.solveLutForLaser(
+                                            jointRes, commitLaser, baselineCeilingLaser, prevHdr, cfg, safeLensMode);
+                            boolean holdKneeDeadband = Math.abs(resolvedLut.effectiveKnee - lastAppliedKnee) <= 0.015;
+                            boolean holdGainDeadband = Math.abs(resolvedLut.linearGain - lastAppliedGain) <= 0.03;
                             if (holdLaserDeadband && holdKneeDeadband && holdGainDeadband) {
                                 outLaser = lastAppliedLaser;
                                 outLut = lastAppliedBaseLut;
@@ -1311,12 +1344,6 @@ public final class DynamicEngineService extends Service {
                                 outGain = lastAppliedGain;
                                 outKnee = lastAppliedKnee;
                             } else {
-                                int prevCommitLaser = lastAppliedLaser;
-                                int commitLaser = holdLaserDeadband ? lastAppliedLaser : jointRes.targetLaser;
-                                DynamicLutSolver.Result resolvedLut = (commitLaser == jointRes.targetLaser)
-                                        ? jointRes.lutResult
-                                        : JointLaserGammaEngine.solveLutForLaser(
-                                                jointRes, commitLaser, baselineCeilingLaser, prevHdr, cfg, safeLensMode);
                                 char[] lutToCommit = resolvedLut.lut;
                                 double gainToCommit = resolvedLut.linearGain;
                                 long leadMs = jointRes.fastCutActive
@@ -1543,11 +1570,7 @@ public final class DynamicEngineService extends Service {
             double knee,
             int lensDispMode
     ) {
-        boolean sharpGainDropOnRise = (lastAppliedLaser > 0)
-                && (targetLaser > lastAppliedLaser)
-                && hasAppliedLut
-                && (gain + 0.35 < lastAppliedGain);
-        if (lastAppliedLaser > 0 && targetLaser != lastAppliedLaser && !sharpGainDropOnRise) {
+        if (lastAppliedLaser > 0 && targetLaser < lastAppliedLaser) {
             boolean wroteLaser = commitLaserIfChanged(hw, targetLaser);
             if (wroteLaser && leadMs > 0L) {
                 try { Thread.sleep(leadMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
@@ -1556,9 +1579,6 @@ public final class DynamicEngineService extends Service {
             return wroteLaser;
         } else {
             commitLutIfChanged(hw, lut, targetLaser, cfg, gain, knee, lensDispMode);
-            if (sharpGainDropOnRise && leadMs > 0L) {
-                try { Thread.sleep(leadMs); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            }
             return commitLaserIfChanged(hw, targetLaser);
         }
     }
@@ -1730,7 +1750,7 @@ public final class DynamicEngineService extends Service {
         PendingIntent pi = PendingIntent.getActivity(
                 this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID);
-        return b.setContentTitle("LUMINAengine v2.1")
+        return b.setContentTitle("LUMINAengine v2.1.1")
                 .setContentText(text)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentIntent(pi)
